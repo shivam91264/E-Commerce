@@ -1,3 +1,4 @@
+import os
 import click
 from flask import Flask
 from flask_migrate import Migrate
@@ -37,16 +38,20 @@ from app.resources.productlisting.user_operations import release_expired_orders,
 app.register_blueprint(user_bp, url_prefix="/api")
 
 
-@app.cli.command("create-admin")
-@click.option("--email", prompt=True)
-@click.option("--name", prompt="Administrator name")
-@click.option("--password", prompt=True, hide_input=True, confirmation_prompt=True)
-def create_admin(email, name, password):
-    """Create or promote an administrator from a trusted server shell."""
+def _create_or_update_admin(email, name, password):
     email = email.strip().lower()
     name_parts = name.strip().split(maxsplit=1)
-    if "@" not in email or len(password) < 12:
-        raise click.ClickException("Enter a valid email and a password of at least 12 characters.")
+    if (
+        "@" not in email
+        or len(email) > 120
+        or not name_parts
+        or any(len(part) > 80 for part in name_parts)
+        or not password.strip()
+        or not 12 <= len(password) <= 128
+    ):
+        raise click.ClickException(
+            "Enter a valid email and name, and a password between 12 and 128 characters."
+        )
 
     user = User.query.filter_by(email=email).first()
     if user is None:
@@ -66,6 +71,37 @@ def create_admin(email, name, password):
 
     db.session.commit()
     click.echo("Administrator account created or updated.")
+
+
+@app.cli.command("create-admin")
+@click.option("--email", prompt=True)
+@click.option("--name", prompt="Administrator name")
+@click.option("--password", prompt=True, hide_input=True, confirmation_prompt=True)
+def create_admin(email, name, password):
+    """Create or promote an administrator from a trusted server shell."""
+    _create_or_update_admin(email, name, password)
+
+
+@app.cli.command("create-admin-from-env")
+def create_admin_from_env():
+    """Create or promote an administrator using ADMIN_* environment variables."""
+    admin_email = os.getenv("ADMIN_EMAIL")
+    admin_name = os.getenv("ADMIN_NAME")
+    admin_password = os.getenv("ADMIN_PASSWORD")
+    missing = [
+        key for key, value in (
+            ("ADMIN_EMAIL", admin_email),
+            ("ADMIN_NAME", admin_name),
+            ("ADMIN_PASSWORD", admin_password),
+        )
+        if not value
+    ]
+    if missing:
+        raise click.ClickException(
+            f"Set the following environment variables first: {', '.join(missing)}"
+        )
+
+    _create_or_update_admin(admin_email, admin_name, admin_password)
 
 
 @app.cli.command("release-expired-orders")

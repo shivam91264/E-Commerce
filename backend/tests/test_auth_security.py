@@ -1,11 +1,12 @@
 import os
 import unittest
+from unittest.mock import patch
 
 os.environ["APP_ENV"] = "development"
 os.environ["DATABASE_URL"] = "sqlite:///development.db"
 
 from flask_jwt_extended import create_access_token
-from werkzeug.security import generate_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 
 from app.app import app
 from app.models.models import User, db
@@ -40,6 +41,22 @@ class AuthenticationSecurityTests(unittest.TestCase):
         with app.app_context():
             user = User.query.filter_by(email="customer@example.com").one()
             self.assertFalse(user.is_admin)
+
+    def test_environment_command_creates_an_admin_with_a_hashed_password(self):
+        password = "admin-password-that-is-unique"
+        with patch.dict(os.environ, {
+            "ADMIN_EMAIL": "owner@example.com",
+            "ADMIN_NAME": "Store Owner",
+            "ADMIN_PASSWORD": password,
+        }):
+            result = app.test_cli_runner().invoke(args=["create-admin-from-env"])
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        with app.app_context():
+            user = User.query.filter_by(email="owner@example.com").one()
+            self.assertTrue(user.is_admin)
+            self.assertTrue(check_password_hash(user.password_hash, password))
+            self.assertNotEqual(user.password_hash, password)
 
     def test_admin_api_rejects_anonymous_and_regular_users(self):
         anonymous_response = self.client.get("/api/admin/products")

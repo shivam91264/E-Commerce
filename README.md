@@ -48,11 +48,11 @@ Edit `backend/.env` with your database URL and Razorpay test credentials. Genera
 
 ```powershell
 flask --app main db upgrade
-flask --app main create-admin
+flask --app main create-admin-from-env
 python main.py
 ```
 
-The API listens on `http://127.0.0.1:5000`. `create-admin` prompts for the initial administrator; public registration cannot grant admin privileges.
+Set `ADMIN_EMAIL`, `ADMIN_NAME`, and `ADMIN_PASSWORD` in `backend/.env` before running the admin command. Use a unique password between 12 and 128 characters. The command creates or promotes that account and stores a password hash in the database; it does not create an administrator automatically when the app starts. Alternatively, run `flask --app main create-admin` to enter the credentials interactively. Public registration cannot grant admin privileges.
 
 ### Frontend
 
@@ -85,7 +85,7 @@ The root `render.yaml` defines the Gunicorn web service and a scheduled job that
 - `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET`: Razorpay API credentials (use test keys until go-live)
 - `RAZORPAY_WEBHOOK_SECRET`: the webhook secret configured in Razorpay
 
-After deploying, run `flask --app main db upgrade` and `flask --app main create-admin` in the Render shell. Set up a Razorpay webhook at `https://YOUR-RENDER-SERVICE.onrender.com/api/payments/razorpay/webhook` for the `payment.captured` event, and enable automatic payment capture in the Razorpay dashboard.
+After deploying, run `flask --app main db upgrade` in the Render shell. For environment-based admin setup, add `ADMIN_EMAIL`, `ADMIN_NAME`, and `ADMIN_PASSWORD` to the Render service's environment settings, then run `flask --app main create-admin-from-env`. Alternatively, run `flask --app main create-admin` to enter them interactively. Remove `ADMIN_PASSWORD` from the hosting environment after provisioning. Set up a Razorpay webhook at `https://YOUR-RENDER-SERVICE.onrender.com/api/payments/razorpay/webhook` for the `payment.captured` event, and enable automatic payment capture in the Razorpay dashboard.
 
 ### Vercel frontend
 
@@ -107,4 +107,4 @@ The included `frontend/vercel.json` sends Vue Router paths back to the SPA entry
 - Test successful, failed, abandoned, and delayed Razorpay payments, stock reservation expiry, order status updates, and webhook retries.
 - Configure email delivery, email verification, password reset, and operational monitoring before relying on the store for customer support.
 - Rotate any database credentials that were previously committed to source history; removing a credential from the current file does not remove it from Git history.
-- Do not commit `.env` files. Use `backend/.env.example` and `frontend/.env.example` only as templates; enter real secrets in Render's private environment settings.
+- Do not commit `.env` files or real admin credentials. Use `backend/.env.example` and `frontend/.env.example` only as templates; enter production secrets in Render's private environment settings. Remove the bootstrap admin password after creating the account.
