@@ -1,31 +1,31 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import HomeView from '../views/Home.vue'
-import ShopView from '../views/ShopView.vue'
-import ProductDetails from '../views/ProductDetails.vue'
-import CartView from '../views/CartView.vue'
-import CheckoutView from '../views/CheckoutView.vue'
-import OrderSuccessView from '../views/OrderSuccessView.vue'
-import NewArrivalsView from '../views/NewArrivalsView.vue'
-import AboutView from '../views/AboutView.vue'
-import LoginView from '../views/LoginView.vue'
-import RegisterView from '../views/RegisterView.vue'
-import ProfileView from '../views/ProfileView.vue'
-import OrdersView from '../views/OrdersView.vue'
-import WishlistView from '../views/WishlistView.vue'
-import AddressesView from '../views/AddressesView.vue'
-import ContactView from '../views/ContactView.vue'
-import AdminDashboard from '../views/admin/AdminDashboard.vue'
-import AdminProducts from '../views/admin/AdminProducts.vue'
-import AdminCategories from '../views/admin/AdminCategories.vue'
-import AdminOrders from '../views/admin/AdminOrders.vue'
-import AdminUsers from '../views/admin/AdminUsers.vue'
-import AdminMessages from '../views/admin/AdminMessages.vue'
-import AdminAnalytics from '../views/admin/AdminAnalytics.vue'
-import SearchResultsView from '../views/SearchResultsView.vue'
-import CategoryView from '../views/CategoryView.vue'
-import ProductComparisonView from '../views/ProductComparisonView.vue'
-import TermsView from '../views/TermsView.vue'
-import PrivacyView from '../views/PrivacyView.vue'
+const HomeView = () => import('../views/Home.vue')
+const ShopView = () => import('../views/ShopView.vue')
+const ProductDetails = () => import('../views/ProductDetails.vue')
+const CartView = () => import('../views/CartView.vue')
+const CheckoutView = () => import('../views/CheckoutView.vue')
+const OrderSuccessView = () => import('../views/OrderSuccessView.vue')
+const NewArrivalsView = () => import('../views/NewArrivalsView.vue')
+const AboutView = () => import('../views/AboutView.vue')
+const LoginView = () => import('../views/LoginView.vue')
+const RegisterView = () => import('../views/RegisterView.vue')
+const ProfileView = () => import('../views/ProfileView.vue')
+const OrdersView = () => import('../views/OrdersView.vue')
+const WishlistView = () => import('../views/WishlistView.vue')
+const AddressesView = () => import('../views/AddressesView.vue')
+const ContactView = () => import('../views/ContactView.vue')
+const AdminDashboard = () => import('../views/admin/AdminDashboard.vue')
+const AdminProducts = () => import('../views/admin/AdminProducts.vue')
+const AdminCategories = () => import('../views/admin/AdminCategories.vue')
+const AdminOrders = () => import('../views/admin/AdminOrders.vue')
+const AdminUsers = () => import('../views/admin/AdminUsers.vue')
+const AdminMessages = () => import('../views/admin/AdminMessages.vue')
+const AdminAnalytics = () => import('../views/admin/AdminAnalytics.vue')
+const SearchResultsView = () => import('../views/SearchResultsView.vue')
+const CategoryView = () => import('../views/CategoryView.vue')
+const ProductComparisonView = () => import('../views/ProductComparisonView.vue')
+const TermsView = () => import('../views/TermsView.vue')
+const PrivacyView = () => import('../views/PrivacyView.vue')
 
 
 const router = createRouter({
@@ -50,16 +50,19 @@ const router = createRouter({
       path: '/cart',
       name: 'cart',
       component: CartView,
+      meta: { requiresAuth: true },
     },
     {
       path: '/checkout',
       name: 'checkout',
       component: CheckoutView,
+      meta: { requiresAuth: true },
     },
     {
       path: '/ordersuccess',
       name: 'ordersuccess',
       component: OrderSuccessView,
+      meta: { requiresAuth: true },
     },
     {
       path: '/newarrivals',
@@ -85,21 +88,25 @@ const router = createRouter({
       path: '/profile',
       name: 'profile',
       component: ProfileView,
+      meta: { requiresAuth: true },
     },
     {
       path: '/order',
       name: 'order',
       component: OrdersView,
+      meta: { requiresAuth: true },
     },
     {
       path: '/wishlist',
       name: 'wishlist',
       component: WishlistView,
+      meta: { requiresAuth: true },
     },
     {
       path: '/addresses',
       name: 'addresses',
       component: AddressesView,
+      meta: { requiresAuth: true },
     },
     {
       path: '/contact',
@@ -110,36 +117,43 @@ const router = createRouter({
       path: '/admin/dashboard',
       name: 'admindashboard',
       component: AdminDashboard,
+      meta: { requiresAuth: true, requiresAdmin: true },
     },
     {
       path: '/admin/products',
       name: 'adminproducts',
       component: AdminProducts,
+      meta: { requiresAuth: true, requiresAdmin: true },
     },
     {
       path: '/admin/orders',
       name: 'adminorders',
       component: AdminOrders,
+      meta: { requiresAuth: true, requiresAdmin: true },
     },
     {
       path: '/admin/categories',
       name: 'admincategories',
       component: AdminCategories,
+      meta: { requiresAuth: true, requiresAdmin: true },
     },
     {
       path: '/admin/users',
       name: 'adminusers',
       component: AdminUsers,
+      meta: { requiresAuth: true, requiresAdmin: true },
     },
     {
       path: '/admin/messages',
       name: 'adminmessages',
       component: AdminMessages,
+      meta: { requiresAuth: true, requiresAdmin: true },
     },
     {
       path: '/admin/analytics',
       name: 'adminanalytics',
       component: AdminAnalytics,
+      meta: { requiresAuth: true, requiresAdmin: true },
     },
     {
       path: '/searchresults',
@@ -171,3 +185,19 @@ const router = createRouter({
 })
 
 export default router
+
+router.beforeEach((to) => {
+  const token = localStorage.getItem('access_token')
+  const isAdmin = localStorage.getItem('is_admin') === 'true'
+
+  if (to.meta.requiresAuth && !token) {
+    return { name: 'login', query: { redirect: to.fullPath } }
+  }
+  if (to.meta.requiresAdmin && !isAdmin) {
+    return { name: 'home' }
+  }
+  if (token && ['login', 'register'].includes(to.name)) {
+    return { name: isAdmin ? 'admindashboard' : 'home' }
+  }
+  return true
+})

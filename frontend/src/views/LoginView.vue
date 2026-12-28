@@ -151,18 +151,13 @@ const handleLogin = async () => {
       // 2. Store the role and user info
       localStorage.setItem('is_admin', response.data.is_admin);
       localStorage.setItem('user', JSON.stringify(response.data.user));
+      window.dispatchEvent(new Event('auth-changed'));
 
       // 3. ROLE-BASED REDIRECTION
       if (response.data.is_admin === true) {
-        // Redirect to Admin Dashboard
-        router.push({ name: 'admindashboard' }).then(() => {
-            window.location.reload(); // Refresh to let App.vue pick up the new role
-        });
+        await router.push({ name: 'admindashboard' });
       } else {
-        // Redirect to User Home
-        router.push({ name: 'home' }).then(() => {
-            window.location.reload(); // Refresh to let App.vue pick up the new auth state
-        });
+        await router.push({ name: 'home' });
       }
     }
   } catch (err) {
@@ -174,7 +169,7 @@ const handleLogin = async () => {
 };
 
 const forgotPassword = () => {
-  alert("Redirecting to password recovery...");
+  error.value = "Password recovery is not available yet. Contact store support.";
 };
 </script>
 

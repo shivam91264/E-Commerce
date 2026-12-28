@@ -19,7 +19,7 @@
             <h6 class="mb-0 small fw-bold text-truncate" style="max-width: 150px;">{{ item.name }}</h6>
             <span class="text-muted extra-small">Qty: {{ item.quantity }}</span>
           </div>
-          <span class="small fw-bold">${{ (item.price * item.quantity).toFixed(2) }}</span>
+          <span class="small fw-bold">₹{{ (item.price * item.quantity).toFixed(2) }}</span>
         </div>
       </div>
 
@@ -32,17 +32,17 @@
 
       <div class="d-flex justify-content-between mb-2 small">
         <span class="text-muted">Subtotal</span>
-        <span class="fw-bold">Rs. {{ subtotal.toFixed(2) }}</span>
+        <span class="fw-bold">₹{{ subtotal.toFixed(2) }}</span>
       </div>
       <div class="d-flex justify-content-between mb-2 small">
         <span class="text-muted">Shipping</span>
         <span class="fw-bold" :class="shipping === 0 ? 'text-success' : ''">
-          {{ shipping === 0 ? 'Free' : `$${shipping.toFixed(2)}` }}
+          {{ shipping === 0 ? 'Free' : `₹${shipping.toFixed(2)}` }}
         </span>
       </div>
       <div class="d-flex justify-content-between mb-4 small">
         <span class="text-muted">Taxes</span>
-        <span class="fw-bold">Rs. 0.00</span>
+        <span class="fw-bold">Not calculated</span>
       </div>
 
       <hr class="border-secondary opacity-10">
@@ -50,8 +50,8 @@
       <div class="d-flex justify-content-between align-items-center mb-4">
         <span class="fs-5 fw-bold">Total</span>
         <div>
-          <span class="text-muted extra-small me-2">USD</span>
-          <span class="fs-4 fw-bold">Rs. {{ total.toFixed(2) }}</span>
+          <span class="text-muted extra-small me-2">INR</span>
+          <span class="fs-4 fw-bold">₹{{ total.toFixed(2) }}</span>
         </div>
       </div>
 

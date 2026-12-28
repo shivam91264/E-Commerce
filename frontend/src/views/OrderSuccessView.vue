@@ -17,10 +17,13 @@
                   <i class="bi bi-check-lg display-4"></i>
                 </div>
               </div>
-              <h1 class="display-5 fw-bold tracking-tight mb-3">Order Placed Successfully</h1>
+              <h1 class="display-5 fw-bold tracking-tight mb-3">
+                {{ order.paymentStatus === 'Paid' ? 'Payment Confirmed' : 'Payment Pending' }}
+              </h1>
               <p class="lead text-muted mb-0 mx-auto" style="max-width: 500px;">
-                Thank you for your purchase, <span class="fw-bold text-dark">{{ order.customerName }}</span>. 
-                We've received your order and will notify you once it ships.
+                {{ order.paymentStatus === 'Paid' ? 'Thank you for your purchase' : 'Your order is awaiting payment' }},
+                <span class="fw-bold text-dark">{{ order.customerName }}</span>.
+                We'll update you when the order status changes.
               </p>
             </div>
 
@@ -83,7 +86,7 @@
                       <h6 class="mb-0 small fw-bold text-truncate" style="max-width: 200px;">{{ item.name }}</h6>
                       <span class="text-muted extra-small">{{ item.variant }}</span>
                     </div>
-                    <span class="small fw-bold">Rs. {{ (item.price * item.quantity).toFixed(2) }}</span>
+                    <span class="small fw-bold">₹{{ (item.price * item.quantity).toFixed(2) }}</span>
                   </div>
                 </div>
 
@@ -103,11 +106,11 @@
                     <h6 class="fw-bold small text-uppercase tracking-wide text-muted mb-2">Payment Method</h6>
                     <div class="d-flex align-items-center gap-2 small">
                       <i class="bi bi-credit-card-2-front fs-5"></i>
-                      <span>Visa ending in <strong>4242</strong></span>
+                      <span>{{ order.paymentMethod }} · {{ order.paymentStatus }}</span>
                     </div>
                     <div class="d-flex justify-content-between align-items-center mt-3 pt-3 border-top border-secondary border-opacity-10">
-                      <span class="fw-bold small">Total Paid</span>
-                      <span class="fw-bold fs-5">Rs. {{ order.total.toFixed(2) }}</span>
+                      <span class="fw-bold small">{{ order.paymentStatus === 'Paid' ? 'Total Paid' : 'Order Total' }}</span>
+                      <span class="fw-bold fs-5">₹{{ order.total.toFixed(2) }}</span>
                     </div>
                   </div>
                 </div>
@@ -115,7 +118,18 @@
               </div>
             </div>
 
+            <div v-if="paymentError" class="alert alert-danger" role="alert">
+              {{ paymentError }}
+            </div>
             <div class="d-grid gap-3 d-sm-flex justify-content-center animate-fade-up delay-200">
+              <button
+                v-if="order.status === 'Pending Payment'"
+                class="btn btn-warning rounded-pill px-5 py-3 text-uppercase fw-bold tracking-wide"
+                :disabled="paying"
+                @click="continuePayment"
+              >
+                {{ paying ? 'Opening payment...' : 'Continue to payment' }}
+              </button>
               <button class="btn btn-dark rounded-pill px-5 py-3 text-uppercase fw-bold tracking-wide hover-lift" @click="handleTrackOrder">
                 Track Order
               </button>
@@ -150,7 +164,9 @@ export default {
   data() {
     return {
       loading: true,
-      order: null // Data will come from API
+      order: null,
+      paying: false,
+      paymentError: ''
     };
   },
   mounted() {
@@ -182,6 +198,63 @@ export default {
       } finally {
         this.loading = false;
       }
+    },
+
+    async continuePayment() {
+      this.paying = true;
+      this.paymentError = '';
+      try {
+        const { data: paymentOrder } = await api.get(
+          `/user/orders/${this.order.id}/payment`
+        );
+        await this.loadRazorpayCheckout();
+        const checkout = new window.Razorpay({
+          key: paymentOrder.key_id,
+          amount: paymentOrder.amount,
+          currency: paymentOrder.currency,
+          name: 'MarketHub',
+          description: `Order ${paymentOrder.order_number}`,
+          order_id: paymentOrder.razorpay_order_id,
+          handler: async (paymentResponse) => {
+            try {
+              await api.post(
+                `/user/orders/${paymentOrder.order_id}/payment/verify`,
+                paymentResponse
+              );
+              await this.fetchOrderDetails();
+            } catch (error) {
+              this.paymentError = error.response?.data?.msg || 'Payment verification is pending. Check your order history.';
+            } finally {
+              this.paying = false;
+            }
+          },
+          modal: {
+            ondismiss: () => {
+              this.paying = false;
+            }
+          },
+          theme: { color: '#212529' }
+        });
+        checkout.on('payment.failed', () => {
+          this.paymentError = 'Payment was not completed. You can try again before this order expires.';
+          this.paying = false;
+        });
+        checkout.open();
+      } catch (error) {
+        this.paymentError = error.response?.data?.msg || error.message || 'Could not reopen payment.';
+        this.paying = false;
+      }
+    },
+
+    async loadRazorpayCheckout() {
+      if (window.Razorpay) return;
+      await new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+        script.onload = resolve;
+        script.onerror = () => reject(new Error('Could not load Razorpay checkout.'));
+        document.head.appendChild(script);
+      });
     },
 
     handleNavigation(page) {

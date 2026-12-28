@@ -20,7 +20,7 @@
 
             <div class="col-lg-6 text-center text-lg-start animate-slide-up">
               <span class="badge bg-light text-dark border rounded-pill px-3 py-2 mb-4 text-uppercase tracking-wide fw-bold">
-                Spring Collection 2025
+                Shop our collection
               </span>
               <h1 class="display-3 fw-bolder mb-4 lh-sm text-balance">
                 Elevate Your <br>
@@ -45,19 +45,19 @@
 
       <section class="py-6 bg-surface">
         <div class="container px-lg-5">
-          <div class="d-flex justify-content-between align-items-end mb-5">
+        <div class="d-flex justify-content-between align-items-end mb-5">
             <h2 class="fw-bold mb-0">Curated Collections</h2>
-            <a href="#" class="btn-link-dark fw-bold text-decoration-none">View All</a>
+            <button class="btn btn-link btn-link-dark fw-bold text-decoration-none p-0" @click="handleNavigation('shop')">View All</button>
           </div>
 
           <div class="row g-4">
             <div v-for="cat in categories" :key="cat.id" class="col-md-6 col-lg-3">
-              <div class="card category-card border-0 text-white rounded-4 overflow-hidden h-100 cursor-pointer" @click="handleCategory(cat.id)">
-                <img :src="cat.image" class="card-img h-100 object-fit-cover transition-scale" :alt="cat.name">
+              <div class="card category-card border-0 text-white rounded-4 overflow-hidden h-100 cursor-pointer" @click="handleCategory(cat.slug)">
+                <img :src="cat.image_url || 'https://images.unsplash.com/photo-1441986300917-64674bd600d8?auto=format&fit=crop&w=800&q=80'" class="card-img h-100 object-fit-cover transition-scale" :alt="cat.name">
                 <div class="card-img-overlay d-flex align-items-end p-4 gradient-overlay">
                   <div>
                     <h5 class="fw-bold mb-1">{{ cat.name }}</h5>
-                    <span class="small text-white-50">{{ cat.count }} Products</span>
+                    <span class="small text-white-50">Explore collection</span>
                   </div>
                 </div>
               </div>
@@ -83,7 +83,7 @@
                   <img :src="product.image" class="w-100 h-100 object-fit-cover transition-scale" :alt="product.name">
                   <div class="action-overlay position-absolute bottom-0 w-100 p-3">
                     <button class="btn btn-white w-100 rounded-pill fw-bold shadow-sm" @click="addToCart(product)">
-                      Quick Add - Rs. {{ product.price }}
+                      Quick Add - ₹{{ product.price }}
                     </button>
                   </div>
                 </div>
@@ -104,28 +104,28 @@
               <div class="py-3">
                 <i class="bi bi-box-seam fs-1 text-dark mb-3 d-block"></i>
                 <h6 class="fw-bold mb-1">Free Shipping</h6>
-                <p class="text-muted extra-small mb-0">On orders over Rs. 150</p>
+                <p class="text-muted extra-small mb-0">Free standard shipping in India</p>
               </div>
             </div>
             <div class="col-6 col-md-3">
               <div class="py-3">
                 <i class="bi bi-arrow-repeat fs-1 text-dark mb-3 d-block"></i>
-                <h6 class="fw-bold mb-1">Easy Returns</h6>
-                <p class="text-muted extra-small mb-0">30-day hassle-free</p>
+                <h6 class="fw-bold mb-1">Order Support</h6>
+                <p class="text-muted extra-small mb-0">Contact us for assistance</p>
               </div>
             </div>
             <div class="col-6 col-md-3">
               <div class="py-3">
                 <i class="bi bi-shield-check fs-1 text-dark mb-3 d-block"></i>
                 <h6 class="fw-bold mb-1">Secure Payment</h6>
-                <p class="text-muted extra-small mb-0">100% protected checkout</p>
+                <p class="text-muted extra-small mb-0">Payments handled by Razorpay</p>
               </div>
             </div>
             <div class="col-6 col-md-3">
               <div class="py-3">
                 <i class="bi bi-chat-heart fs-1 text-dark mb-3 d-block"></i>
                 <h6 class="fw-bold mb-1">24/7 Support</h6>
-                <p class="text-muted extra-small mb-0">Expert assistance</p>
+                <p class="text-muted extra-small mb-0">Use our contact page</p>
               </div>
             </div>
           </div>
@@ -140,9 +140,9 @@
                 <div class="position-absolute top-50 start-50 translate-middle rounded-circle bg-secondary opacity-25" style="width: 600px; height: 600px; filter: blur(80px);"></div>
                 
                 <div class="position-relative z-1">
-                  <span class="text-warning fw-bold tracking-wide text-uppercase small mb-3 d-block">Limited Time Offer</span>
-                  <h2 class="display-4 fw-bolder mb-4">Summer Clearance Sale</h2>
-                  <p class="lead text-white-50 mb-5">Up to 50% off on selected items. Don't miss out on these exclusive deals.</p>
+                  <span class="text-warning fw-bold tracking-wide text-uppercase small mb-3 d-block">Discover more</span>
+                  <h2 class="display-4 fw-bolder mb-4">Find your next favorite</h2>
+                  <p class="lead text-white-50 mb-5">Browse the current collection and see live prices and availability.</p>
                   <button class="btn btn-light rounded-pill px-5 py-3 fw-bold shadow-hover" @click="handleNavigation('sale')">
                     Access Sale
                   </button>
@@ -167,7 +167,7 @@
                 <div class="d-flex justify-content-between align-items-start">
                   <div>
                     <h6 class="fw-bold mb-1">{{ item.name }}</h6>
-                    <span class="text-muted">Rs. {{ item.price }}</span>
+                    <span class="text-muted">₹{{ item.price }}</span>
                   </div>
                   <button class="btn btn-outline-dark btn-sm rounded-circle p-2 lh-1" @click="addToCart(item)">
                     <i class="bi bi-plus-lg"></i>
@@ -184,14 +184,9 @@
           <div class="row justify-content-center">
             <div class="col-lg-6 text-center">
               <i class="bi bi-envelope-open display-4 text-muted mb-4 d-block"></i>
-              <h2 class="fw-bold mb-3">Join the Inner Circle</h2>
-              <p class="text-muted mb-4">Subscribe to our newsletter to receive early access to new drops and exclusive editorial content.</p>
-              
-              <form @submit.prevent class="d-flex gap-2">
-                <input type="email" class="form-control form-control-lg rounded-pill border-0 shadow-sm ps-4" placeholder="Your email address">
-                <button class="btn btn-dark rounded-pill px-4 fw-bold shadow-sm">Sign Up</button>
-              </form>
-              <p class="text-muted extra-small mt-3">We respect your privacy. Unsubscribe at any time.</p>
+              <h2 class="fw-bold mb-3">Need help?</h2>
+              <p class="text-muted mb-4">Get in touch with the store team about products or an order.</p>
+              <button class="btn btn-dark rounded-pill px-4 fw-bold shadow-sm" @click="handleNavigation('contact')">Contact us</button>
             </div>
           </div>
         </div>
@@ -203,57 +198,57 @@
 </template>
 
 <script>
-// Mock Imports - Ensure these files exist in your project structure
+import api from '@/services/api';
 
 export default {
   name: "HomeView",
-  
   data() {
     return {
-      isAuthenticated: false, // Toggle to test logged-in state
-      cartCount: 2,
-      
-      // Mock Data
-      categories: [
-        { id: 1, name: "Men", count: 24, image: "https://rukminim2.flixcart.com/fk-p-flap/760/820/image/1fc694109f9738ee.jpg?q=60" },
-        { id: 2, name: "Women", count: 12, image: "https://rukminim2.flixcart.com/fk-p-flap/760/820/image/dc9601e6c2e53b10.jpg?q=60" },
-        { id: 3, name: "Gen Z", count: 18, image: "https://rukminim2.flixcart.com/fk-p-flap/760/820/image/fd88a659bd7299c4.jpg?q=60" },
-        { id: 4, name: "Kids", count: 32, image: "https://rukminim2.flixcart.com/fk-p-flap/760/820/image/7e0de62c0e59e4ab.jpg?q=60" }
-      ],
-      
-      trendingProducts: [
-        { id: 101, name: "Ethnic Sets", category: "women", price: 399, tag: "New", image: "https://rukminim2.flixcart.com/fk-p-flap/700/920/image/c92f4ef4638807bf.jpg?q=60" },
-        { id: 102, name: "Patola Sarees", category: "women", price: 459, tag: "New", image: "https://rukminim2.flixcart.com/fk-p-flap/700/920/image/ec76199c02b93fea.jpg?q=60" },
-        { id: 104, name: "Summer Stripe", category: "men", price: 399, tag: "New", image: "https://rukminim2.flixcart.com/fk-p-flap/700/920/image/749ee79b05acd16b.jpg?q=60" },
-        { id: 103, name: "Slim Jeans", category: "men", price: 499, tag: "New", image: "https://rukminim2.flixcart.com/fk-p-flap/700/920/image/4ac84dba226c36a2.jpg?q=60" }
-      ],
-      
-      bestSellers: [
-        { id: 201, name: "Pastel organza sarees", price: 399, image: "https://rukminim2.flixcart.com/fk-p-flap/700/920/image/d1f2b595e7f4917c.jpg?q=60" },
-        { id: 202, name: "Tiered anarkalis", price: 349, image: "https://rukminim2.flixcart.com/fk-p-flap/700/920/image/e75ba87c70d623a5.jpg?q=60" },
-        { id: 203, name: "Textured shirts", price: 349, image: "https://rukminim2.flixcart.com/fk-p-flap/700/920/image/0a537c0f30f477fc.jpg?q=60" },
-        { id: 204, name: "Baggy jeans", price: 399, image: "https://rukminim2.flixcart.com/fk-p-flap/700/920/image/3f372f348d91b963.jpg?q=60" }
-      ]
+      categories: [],
+      trendingProducts: [],
+      bestSellers: []
     };
   },
+  mounted() {
+    this.loadStorefront();
+  },
   methods: {
+    async loadStorefront() {
+      try {
+        const [categoryResponse, productResponse] = await Promise.all([
+          api.get('/categories'),
+          api.get('/products/new-arrivals', { params: { limit: 12 } })
+        ]);
+        this.categories = categoryResponse.data.data || [];
+        const products = productResponse.data.data || [];
+        this.trendingProducts = products.slice(0, 4).map((product) => ({
+          ...product,
+          tag: product.badge
+        }));
+        const featured = products.filter((product) => product.badge === 'Best Seller');
+        this.bestSellers = (featured.length ? featured : products.slice(4)).slice(0, 4);
+      } catch (error) {
+        console.error('Could not load storefront data:', error);
+      }
+    },
     handleNavigation(page) {
-      console.log(`Navigating to: ${page}`);
-      // In real app: this.$router.push({ name: page });
+      const routes = { shop: '/shop', about: '/about', sale: '/shop', contact: '/contact' };
+      this.$router.push(routes[page] || '/shop');
     },
-    handleLogout() {
-      this.isAuthenticated = false;
-      alert("Logged out successfully");
+    handleCategory(slug) {
+      this.$router.push({ path: '/shop', query: { category: slug } });
     },
-    handleSearch(query) {
-      console.log(`Search: ${query}`);
-    },
-    handleCategory(id) {
-      console.log(`Filtering Category ID: ${id}`);
-    },
-    addToCart(product) {
-      this.cartCount++;
-      alert(`Added ${product.name} to cart.`);
+    async addToCart(product) {
+      if (!localStorage.getItem('access_token')) {
+        this.$router.push({ name: 'login', query: { redirect: '/cart' } });
+        return;
+      }
+      try {
+        await api.post(`/user/cart/${product.id}`);
+        window.alert(`${product.name} added to your cart.`);
+      } catch (error) {
+        window.alert(error.response?.data?.msg || 'Could not add this product to your cart.');
+      }
     }
   }
 };

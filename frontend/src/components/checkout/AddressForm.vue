@@ -33,12 +33,8 @@
     </div>
     <div class="col-md-4">
       <div class="form-floating">
-        <select class="form-select bg-light-input border-0" id="state" v-model="localData.state" @change="updateParent">
-          <option value="" disabled>State</option>
-          <option>CA</option>
-          <option>NY</option>
-          <option>TX</option>
-          </select>
+        <input type="text" class="form-control bg-light-input border-0" id="state" placeholder="State"
+               v-model="localData.state" @input="updateParent">
         <label for="state">State</label>
       </div>
     </div>

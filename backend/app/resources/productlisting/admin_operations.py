@@ -1,8 +1,12 @@
-from flask import Blueprint, request, jsonify
-from flask_jwt_extended import jwt_required, get_jwt_identity
+from decimal import Decimal, InvalidOperation
+from urllib.parse import urlparse
+
+from flask import Blueprint, current_app, jsonify, request
+from flask_jwt_extended import get_jwt_identity, jwt_required, verify_jwt_in_request
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from datetime import datetime
-from app.models.models import db, User, Product, Category, Order, OrderItem, Message, ProductImage, ProductAttribute, Review
+from app.models.models import db, User, Product, Category, Order, OrderItem, Message, ProductImage, ProductAttribute, Review, utcnow
 import csv
 from io import StringIO
 from flask import make_response
@@ -11,6 +15,17 @@ from app.models.models import Address  # Ensure Address model is imported
 
 
 admin_bp = Blueprint('admin', __name__)
+
+
+@admin_bp.before_request
+def require_active_admin():
+    if request.method == "OPTIONS":
+        return None
+    verify_jwt_in_request()
+    user = User.query.filter_by(email=get_jwt_identity()).first()
+    if not user or not user.is_active or not user.is_admin:
+        return jsonify({"msg": "Admin access required"}), 403
+
 
 # ----------------------------------------------------------------------
 # HELPER: Admin Authorization Check
@@ -25,6 +40,50 @@ def get_admin_user():
     if user and user.is_admin:
         return user
     return None
+
+
+def _product_price(value, field):
+    try:
+        amount = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError(f"{field} must be a valid amount")
+    if not amount.is_finite() or amount < 0 or amount > Decimal("9999999999.99"):
+        raise ValueError(f"{field} is outside the allowed range")
+    if amount != amount.quantize(Decimal("0.01")):
+        raise ValueError(f"{field} can have at most two decimal places")
+    return amount
+
+
+def _product_stock(value):
+    if isinstance(value, bool):
+        raise ValueError("stock_quantity must be a non-negative integer")
+    try:
+        quantity = int(value)
+    except (TypeError, ValueError):
+        raise ValueError("stock_quantity must be a non-negative integer")
+    if str(value).strip() not in (str(quantity), f"{quantity}.0") or quantity < 0:
+        raise ValueError("stock_quantity must be a non-negative integer")
+    return quantity
+
+
+def _image_urls(data):
+    images = data.get("images", [])
+    if not images and data.get("image"):
+        images = [data["image"]]
+    if not isinstance(images, list) or len(images) > 5:
+        raise ValueError("Provide up to five product image URLs")
+    cleaned = []
+    for image in images:
+        if not isinstance(image, str) or len(image) > 255:
+            raise ValueError("Each image must be a valid URL of at most 255 characters")
+        image = image.strip()
+        if not image:
+            continue
+        parsed = urlparse(image)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError("Product images must use an http or https URL")
+        cleaned.append(image)
+    return cleaned
 
 # ----------------------------------------------------------------------
 # 1. ADMIN DASHBOARD / ANALYTICS
@@ -70,8 +129,13 @@ def revenue_trend():
     if not get_admin_user():
         return jsonify({"msg": "Admin access required"}), 401
 
+    month_expression = (
+        func.to_char(Order.created_at, 'YYYY-MM')
+        if db.engine.dialect.name == "postgresql"
+        else func.strftime('%Y-%m', Order.created_at)
+    )
     results = db.session.query(
-        func.strftime('%Y-%m', Order.created_at).label('month'),
+        month_expression.label('month'),
         func.sum(Order.total_amount).label('revenue')
     ).group_by('month').order_by('month').all()
 
@@ -275,11 +339,13 @@ def update_user_status(user_id):
     if not user:
         return jsonify({"msg": "User not found"}), 404
 
-    data = request.get_json()
-    if "is_active" not in data:
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or "is_active" not in data:
         return jsonify({"msg": "is_active field is required"}), 400
+    if not isinstance(data["is_active"], bool):
+        return jsonify({"msg": "is_active must be a boolean"}), 400
 
-    user.is_active = bool(data["is_active"])
+    user.is_active = data["is_active"]
     db.session.commit()
 
     return jsonify({
@@ -307,7 +373,6 @@ def archive_user(user_id):
         return jsonify({"msg": "Cannot delete admin user"}), 403
 
     user.is_active = False
-    user.is_deleted = True
     db.session.commit()
 
     return jsonify({"msg": "User archived successfully"}), 200
@@ -413,7 +478,7 @@ def get_user_orders(user_id):
         data.append({
             "id": f"#ORD-{o.id:04d}",
             "date": o.created_at.strftime("%b %d, %Y"),
-            "total": f"${o.total_amount:.2f}",
+            "total": f"₹{o.total_amount:.2f}",
             "status": o.status,
             "items_count": len(o.items) if o.items else 0
         })
@@ -506,68 +571,80 @@ def list_products():
 @admin_bp.route('/admin/products', methods=['POST'])
 @jwt_required()
 def create_product():
-    # if not get_admin_user(): return jsonify({"msg": "Admin access required"}), 401
-
-    data = request.get_json()
-
-    # Validate Required Fields
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"msg": "A JSON request body is required"}), 400
     required = ["name", "category_id", "price", "stock_quantity"]
     for f in required:
         if f not in data:
             return jsonify({"msg": f"{f} is required"}), 400
 
-    # Validate Category
+    name = data["name"].strip() if isinstance(data["name"], str) else ""
+    if not name or len(name) > 200:
+        return jsonify({"msg": "Product name is required and must be 200 characters or fewer"}), 400
     category = Category.query.get(data["category_id"])
     if not category:
         return jsonify({"msg": "Invalid category ID"}), 400
 
-    # Validate SKU Uniqueness
-    if data.get("sku") and Product.query.filter_by(sku=data["sku"]).first():
+    sku = data.get("sku")
+    if sku is not None and (not isinstance(sku, str) or len(sku) > 50):
+        return jsonify({"msg": "SKU must be 50 characters or fewer"}), 400
+    if sku and Product.query.filter_by(sku=sku).first():
         return jsonify({"msg": "SKU already exists"}), 400
 
-    # Generate Slug
-    base_slug = slugify(data["name"])
+    try:
+        price = _product_price(data["price"], "price")
+        sale_price = _product_price(data["sale_price"], "sale_price") if data.get("sale_price") not in (None, "") else None
+        stock_quantity = _product_stock(data["stock_quantity"])
+        images_list = _image_urls(data)
+    except ValueError as error:
+        return jsonify({"msg": str(error)}), 400
+    if sale_price is not None and sale_price > price:
+        return jsonify({"msg": "Sale price cannot exceed regular price"}), 400
+    if "is_active" in data and not isinstance(data["is_active"], bool):
+        return jsonify({"msg": "is_active must be a boolean"}), 400
+    if data.get("description") is not None and (
+        not isinstance(data["description"], str) or len(data["description"]) > 10000
+    ):
+        return jsonify({"msg": "Description must be 10000 characters or fewer"}), 400
+
+    base_slug = slugify(name)
     slug = base_slug
     count = 1
     while Product.query.filter_by(slug=slug).first():
         slug = f"{base_slug}-{count}"
         count += 1
 
-    # Create Product
     new_prod = Product(
-        name=data["name"],
+        name=name,
         slug=slug,
-        sku=data.get("sku"),
+        sku=sku or None,
         description=data.get("description"),
-        price=float(data["price"]),
-        sale_price=float(data["sale_price"]) if data.get("sale_price") else None,
-        stock_quantity=int(data["stock_quantity"]),
+        price=float(price),
+        sale_price=float(sale_price) if sale_price is not None else None,
+        stock_quantity=stock_quantity,
         category_id=category.id,
         is_active=data.get("is_active", True)
     )
 
-    db.session.add(new_prod)
-    db.session.commit()
-
-    # --- FIX: Handle Multiple Images ---
-    # The frontend sends: "images": ["url1", "url2"]
-    images_list = data.get("images", []) 
-    
-    # Fallback: check if frontend sent old single "image" key
-    if not images_list and data.get("image"):
-        images_list = [data["image"]]
-
-    for index, img_url in enumerate(images_list):
-        if img_url.strip(): # Avoid empty strings
-            new_img = ProductImage(
-                product_id=new_prod.id, 
-                image_url=img_url, 
-                is_primary=(index == 0), # First image is primary
-                display_order=index
-            )
-            db.session.add(new_img)
-    
-    db.session.commit()
+    try:
+        db.session.add(new_prod)
+        db.session.flush()
+        for index, image_url in enumerate(images_list):
+            db.session.add(ProductImage(
+                product_id=new_prod.id,
+                image_url=image_url,
+                is_primary=(index == 0),
+                display_order=index,
+            ))
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify({"msg": "Product conflicts with an existing SKU or slug"}), 409
+    except Exception:
+        db.session.rollback()
+        current_app.logger.exception("Product creation failed")
+        return jsonify({"msg": "Product creation failed"}), 500
 
     return jsonify({
         "msg": "Product created successfully",
@@ -581,52 +658,67 @@ def create_product():
 @admin_bp.route('/admin/products/<int:id>', methods=['PUT'])
 @jwt_required()
 def update_product(id):
-    # if not get_admin_user(): return jsonify({"msg": "Admin access required"}), 401
-
     prod = Product.query.get(id)
     if not prod:
         return jsonify({"msg": "Product not found"}), 404
 
-    data = request.get_json()
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"msg": "A JSON request body is required"}), 400
 
-    # --- FIX 1: Check SKU Uniqueness (Excluding current product) ---
-    if "sku" in data and data["sku"]:
-        existing_sku = Product.query.filter_by(sku=data["sku"]).first()
+    name = data.get("name", prod.name)
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 200:
+        return jsonify({"msg": "Product name is required and must be 200 characters or fewer"}), 400
+
+    sku = data.get("sku", prod.sku)
+    if sku is not None and (not isinstance(sku, str) or len(sku) > 50):
+        return jsonify({"msg": "SKU must be 50 characters or fewer"}), 400
+    if sku:
+        existing_sku = Product.query.filter_by(sku=sku).first()
         if existing_sku and existing_sku.id != id:
-            return jsonify({"msg": "SKU already exists"}), 400
+            return jsonify({"msg": "SKU already exists"}), 409
 
-    # Update Basic Fields
-    if "name" in data: prod.name = data["name"]
-    
-    if "category_id" in data:
-        cat = Category.query.get(data["category_id"])
-        if cat: prod.category_id = cat.id
+    category_id = data.get("category_id", prod.category_id)
+    category = Category.query.get(category_id) if category_id is not None else None
+    if category_id is not None and not category:
+        return jsonify({"msg": "Invalid category ID"}), 400
 
-    if "price" in data: prod.price = float(data["price"])
-    if "sale_price" in data: 
-        prod.sale_price = float(data["sale_price"]) if data["sale_price"] else None
-    
-    if "stock_quantity" in data: prod.stock_quantity = int(data["stock_quantity"])
-    if "is_active" in data: prod.is_active = bool(data["is_active"])
-    if "sku" in data: prod.sku = data["sku"]
-    if "description" in data: prod.description = data["description"]
+    try:
+        price = _product_price(data.get("price", prod.price), "price")
+        sale_value = data.get("sale_price", prod.sale_price)
+        sale_price = _product_price(sale_value, "sale_price") if sale_value not in (None, "") else None
+        stock_quantity = _product_stock(data.get("stock_quantity", prod.stock_quantity))
+        images_list = _image_urls(data) if "images" in data or "image" in data else None
+    except ValueError as error:
+        return jsonify({"msg": str(error)}), 400
+    if sale_price is not None and sale_price > price:
+        return jsonify({"msg": "Sale price cannot exceed regular price"}), 400
+    if "is_active" in data and not isinstance(data["is_active"], bool):
+        return jsonify({"msg": "is_active must be a boolean"}), 400
+    description = data.get("description", prod.description)
+    if description is not None and (
+        not isinstance(description, str) or len(description) > 10000
+    ):
+        return jsonify({"msg": "Description must be 10000 characters or fewer"}), 400
 
-    # --- FIX 2: Safer Image Update Logic ---
-    if "images" in data:
-        # Delete existing images using explicit session synchronization setting
+    prod.name = name.strip()
+    prod.sku = sku or None
+    prod.category_id = category.id if category else None
+    prod.price = float(price)
+    prod.sale_price = float(sale_price) if sale_price is not None else None
+    prod.stock_quantity = stock_quantity
+    prod.is_active = data.get("is_active", prod.is_active)
+    prod.description = description
+
+    if images_list is not None:
         ProductImage.query.filter_by(product_id=id).delete(synchronize_session=False)
-        
-        # Add new images
-        images_list = data["images"]
-        for index, img_url in enumerate(images_list):
-            if img_url and img_url.strip():
-                new_img = ProductImage(
-                    product_id=prod.id, 
-                    image_url=img_url, 
-                    is_primary=(index == 0), 
-                    display_order=index
-                )
-                db.session.add(new_img)
+        for index, image_url in enumerate(images_list):
+            db.session.add(ProductImage(
+                product_id=prod.id,
+                image_url=image_url,
+                is_primary=(index == 0),
+                display_order=index,
+            ))
 
     try:
         db.session.commit()
@@ -634,9 +726,13 @@ def update_product(id):
             "msg": "Product updated",
             "data": product_to_admin_vue(prod)
         }), 200
-    except Exception as e:
+    except IntegrityError:
         db.session.rollback()
-        return jsonify({"msg": "Update failed", "error": str(e)}), 500
+        return jsonify({"msg": "Product conflicts with an existing SKU or slug"}), 409
+    except Exception:
+        db.session.rollback()
+        current_app.logger.exception("Product update failed")
+        return jsonify({"msg": "Product update failed"}), 500
 
 
 
@@ -714,12 +810,14 @@ def order_to_vue(order):
         "itemsCount": len(items_list),
 
         # Financials
-        "total": f"${order.total_amount:.2f}",
-        "subtotal": f"${subtotal:.2f}",
-        "shipping": f"${order.shipping_cost:.2f}",
-        "tax": f"${order.tax_amount:.2f}",
+        "total": f"₹{order.total_amount:.2f}",
+        "subtotal": f"₹{subtotal:.2f}",
+        "shipping": f"₹{order.shipping_cost:.2f}",
+        "tax": f"₹{order.tax_amount:.2f}",
         
-        "status": order.status
+        "status": order.status,
+        "payment_status": order.payment_status,
+        "payment_method": order.payment_method
     }
 
 # ------------------ GET all orders ------------------ #
@@ -745,9 +843,23 @@ def update_order_status(id):
         return jsonify({"msg": "Order not found"}), 404
 
     data = request.get_json()
+    if not isinstance(data, dict):
+        return jsonify({"msg": "A JSON request body is required"}), 400
     new_status = data.get("status")
+    allowed_statuses = {"Processing", "Shipped", "Delivered", "Cancelled"}
+    if new_status not in allowed_statuses:
+        return jsonify({"msg": "Invalid order status"}), 400
+    if new_status in {"Processing", "Shipped", "Delivered"} and order.payment_status != "Paid":
+        return jsonify({"msg": "An order cannot be fulfilled before payment is confirmed"}), 409
+    if new_status == "Cancelled" and order.payment_status == "Paid":
+        return jsonify({"msg": "Paid orders require a refund before cancellation"}), 409
 
-    # Optional: Add validation logic here
+    if new_status == "Cancelled" and order.status == "Pending Payment":
+        for item in order.items:
+            product = Product.query.filter_by(id=item.product_id).with_for_update().first()
+            if product:
+                product.stock_quantity += item.quantity
+        order.payment_status = "Cancelled"
     order.status = new_status
     db.session.commit()
 
@@ -797,7 +909,7 @@ STATUS_MAP = ["New", "In Progress", "Resolved", "Archived"]
 
 # Corrected Helper Function
 def format_relative_time(dt):
-    now = datetime.utcnow()
+    now = utcnow()
     diff = now - dt
 
     # 1. Check if it's been more than 24 hours FIRST
@@ -977,7 +1089,7 @@ def recent_orders():
             "id": f"#{o.id}",                       # "#8392"
             "customer": f"{o.user.first_name} {o.user.last_name if o.user.last_name else ''}".strip(),
             "initials": (o.user.first_name[0] + (o.user.last_name[0] if o.user.last_name else '')).upper(),
-            "amount": f"${o.total_amount:.2f}",
+            "amount": f"₹{o.total_amount:.2f}",
             "status": o.status,
             "created_at": o.created_at.isoformat()
         })

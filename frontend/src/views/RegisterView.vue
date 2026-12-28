@@ -29,7 +29,7 @@
                 <h1 class="fw-bold tracking-tight mb-2">Create Account</h1>
                 <p class="text-muted">
                   Already a member? 
-                  <a href="#" class="text-dark fw-bold text-decoration-underline" @click.prevent="handleNavigation('login')">Log in</a>
+                  <router-link to="/login" class="text-dark fw-bold text-decoration-underline">Log in</router-link>
                 </p>
               </div>
 
@@ -117,7 +117,7 @@
                 <div class="mb-4 form-check">
                   <input type="checkbox" class="form-check-input border-secondary rounded-0 cursor-pointer" id="agreeTerms" v-model="formData.agreeTerms" required>
                   <label class="form-check-label small text-muted cursor-pointer" for="agreeTerms">
-                    I agree to the <a href="#" class="text-dark text-decoration-underline">Terms of Service</a> and <a href="#" class="text-dark text-decoration-underline">Privacy Policy</a>.
+                    I agree to the <router-link to="/termsview" class="text-dark text-decoration-underline">Terms of Service</router-link> and <router-link to="/privacyview" class="text-dark text-decoration-underline">Privacy Policy</router-link>.
                   </label>
                 </div>
 
@@ -129,25 +129,6 @@
                   <span v-if="isLoading" class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>
                   {{ isLoading ? 'Creating Account...' : 'Create Account' }}
                 </button>
-
-                <div class="d-flex align-items-center mb-4">
-                  <hr class="flex-grow-1 border-secondary opacity-10">
-                  <span class="mx-3 extra-small text-muted text-uppercase">Or register with</span>
-                  <hr class="flex-grow-1 border-secondary opacity-10">
-                </div>
-
-                <div class="row g-2">
-                  <div class="col-6">
-                    <button type="button" class="btn btn-outline-light border-secondary-subtle text-dark w-100 py-2 rounded-0 d-flex align-items-center justify-content-center gap-2 hover-border-dark">
-                      <i class="bi bi-google"></i> <span class="small fw-medium">Google</span>
-                    </button>
-                  </div>
-                  <div class="col-6">
-                    <button type="button" class="btn btn-outline-light border-secondary-subtle text-dark w-100 py-2 rounded-0 d-flex align-items-center justify-content-center gap-2 hover-border-dark">
-                      <i class="bi bi-apple"></i> <span class="small fw-medium">Apple</span>
-                    </button>
-                  </div>
-                </div>
 
               </form>
 
@@ -199,10 +180,6 @@ const isLoading = ref(false);
 const errorMessage = ref('');
 
 // Logic
-const handleNavigation = (page) => {
-  router.push({ name: page });
-};
-
 const handleRegister = async () => {
   // 1. Reset States
   errorMessage.value = '';
@@ -219,7 +196,7 @@ const handleRegister = async () => {
   }
 
   // 3. API Call
-  isLoading.ref = true;
+  isLoading.value = true;
   try {
     const response = await api.post('/auth/register', {
       full_name: formData.full_name,
@@ -229,7 +206,6 @@ const handleRegister = async () => {
     });
 
     // 4. Success Handling
-    // If your API returns a token immediately upon registration
     if (response.data.access_token) {
       localStorage.setItem('access_token', response.data.access_token);
       
@@ -239,17 +215,17 @@ const handleRegister = async () => {
       }
 
       // Redirect to Home/Dashboard
-      router.push({ name: 'Home' });
+      window.dispatchEvent(new Event('auth-changed'));
+      router.push({ name: 'home' });
     } else {
-      // If API requires separate login after registration
-      alert("Registration successful! Please log in.");
+      window.alert("Registration successful. Please log in.");
       router.push({ name: 'login' });
     }
     
   } catch (error) {
     // 5. Error Handling
     console.error("Registration Error:", error);
-    errorMessage.value = error.response?.data?.message || "An error occurred during registration. Please try again.";
+    errorMessage.value = error.response?.data?.msg || "An error occurred during registration. Please try again.";
   } finally {
     isLoading.value = false;
   }

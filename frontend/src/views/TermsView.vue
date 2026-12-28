@@ -67,7 +67,7 @@
                   </p>
                   <div class="bg-light p-3 rounded-3 border border-light">
                     <p class="mb-0 small text-muted">
-                      <strong class="text-dark">Note:</strong> Prices are subject to change without notice. All prices are listed in USD unless stated otherwise.
+                      <strong class="text-dark">Note:</strong> Prices are listed in INR. Applicable taxes are not yet calculated; configure your tax obligations before accepting live orders.
                     </p>
                   </div>
                 </section>

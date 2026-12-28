@@ -1,9 +1,14 @@
 from flask_sqlalchemy import SQLAlchemy
-from datetime import datetime
+from datetime import datetime, timezone
 # from app.extensions import db
 
 
 db = SQLAlchemy()
+
+
+def utcnow():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
 
 # ----------------------------------------------------------------------
 # 1. USER & AUTHENTICATION MODELS
@@ -33,11 +38,11 @@ class User(db.Model):
     is_active = db.Column(db.Boolean, default=True)
 
     # Timestamps
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=utcnow)
     updated_at = db.Column(
         db.DateTime,
-        default=datetime.utcnow,
-        onupdate=datetime.utcnow
+        default=utcnow,
+        onupdate=utcnow
     )
 
     # Relationships
@@ -152,6 +157,11 @@ class Category(db.Model):
 
 class Product(db.Model):
     __tablename__ = 'products'
+    __table_args__ = (
+        db.CheckConstraint('price >= 0', name='ck_product_price_nonnegative'),
+        db.CheckConstraint('sale_price IS NULL OR (sale_price >= 0 AND sale_price <= price)', name='ck_product_sale_price_valid'),
+        db.CheckConstraint('stock_quantity >= 0', name='ck_product_stock_nonnegative'),
+    )
 
     id = db.Column(db.Integer, primary_key=True)
     category_id = db.Column(db.Integer, db.ForeignKey('categories.id', ondelete='SET NULL'), nullable=True)
@@ -168,8 +178,8 @@ class Product(db.Model):
     is_featured = db.Column(db.Boolean, default=False)
     is_active = db.Column(db.Boolean, default=True)
     
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
-    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=utcnow)
+    updated_at = db.Column(db.DateTime, default=utcnow, onupdate=utcnow)
 
     # Relationships
     category = db.relationship('Category', back_populates='products')
@@ -240,6 +250,7 @@ class ProductAttribute(db.Model):
 
 class Review(db.Model):
     __tablename__ = 'reviews'
+    __table_args__ = (db.UniqueConstraint('product_id', 'user_id', name='uq_review_product_user'),)
 
     id = db.Column(db.Integer, primary_key=True)
     product_id = db.Column(db.Integer, db.ForeignKey('products.id', ondelete='CASCADE'), nullable=False)
@@ -247,7 +258,7 @@ class Review(db.Model):
     
     rating = db.Column(db.Integer, nullable=False)
     comment = db.Column(db.Text, nullable=True)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=utcnow)
 
     product = db.relationship('Product', back_populates='reviews')
     user = db.relationship('User', back_populates='reviews')
@@ -268,12 +279,13 @@ class Review(db.Model):
 
 class CartItem(db.Model):
     __tablename__ = 'cart_items'
+    __table_args__ = (db.UniqueConstraint('user_id', 'product_id', name='uq_cart_user_product'),)
 
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
     product_id = db.Column(db.Integer, db.ForeignKey('products.id', ondelete='CASCADE'), nullable=False)
     quantity = db.Column(db.Integer, default=1)
-    added_at = db.Column(db.DateTime, default=datetime.utcnow)
+    added_at = db.Column(db.DateTime, default=utcnow)
 
     user = db.relationship('User', back_populates='cart_items')
     product = db.relationship('Product', back_populates='cart_entries')
@@ -283,16 +295,21 @@ class CartItem(db.Model):
             "id": self.id,
             "product": self.product.serialize(),
             "quantity": self.quantity,
-            "total_price": (self.product.sale_price or self.product.price) * self.quantity
+            "total_price": (
+                self.product.sale_price
+                if self.product.sale_price is not None
+                else self.product.price
+            ) * self.quantity
         }
 
 class Wishlist(db.Model):
     __tablename__ = 'wishlists'
+    __table_args__ = (db.UniqueConstraint('user_id', 'product_id', name='uq_wishlist_user_product'),)
 
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
     product_id = db.Column(db.Integer, db.ForeignKey('products.id', ondelete='CASCADE'), nullable=False)
-    added_at = db.Column(db.DateTime, default=datetime.utcnow)
+    added_at = db.Column(db.DateTime, default=utcnow)
 
     user = db.relationship('User', back_populates='wishlist_items')
     product = db.relationship('Product', back_populates='wishlist_entries')
@@ -324,15 +341,21 @@ class Order(db.Model):
     status = db.Column(db.String(20), default='Pending')
     payment_status = db.Column(db.String(20), default='Unpaid')
     payment_method = db.Column(db.String(50), nullable=True)
+    currency = db.Column(db.String(3), nullable=False, default='INR')
+    razorpay_order_id = db.Column(db.String(64), unique=True, nullable=True)
+    razorpay_payment_id = db.Column(db.String(64), unique=True, nullable=True)
+    expires_at = db.Column(db.DateTime, nullable=True)
 
     shipping_full_name = db.Column(db.String(100), nullable=False)
     shipping_address = db.Column(db.Text, nullable=False)
     shipping_city = db.Column(db.String(100), nullable=False)
+    shipping_state = db.Column(db.String(100), nullable=False, default='')
     shipping_zip = db.Column(db.String(20), nullable=False)
     shipping_country = db.Column(db.String(100), nullable=False)
+    shipping_phone = db.Column(db.String(20), nullable=False, default='')
 
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
-    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=utcnow)
+    updated_at = db.Column(db.DateTime, default=utcnow, onupdate=utcnow)
 
     # Relationships
     user = db.relationship('User', back_populates='orders')
@@ -360,6 +383,7 @@ class OrderItem(db.Model):
     product_name = db.Column(db.String(200), nullable=False)
     quantity = db.Column(db.Integer, nullable=False)
     price_at_purchase = db.Column(db.Float, nullable=False)
+    image_url = db.Column(db.String(255), nullable=True)
 
     order = db.relationship('Order', back_populates='items')
     product = db.relationship('Product')
@@ -390,7 +414,7 @@ class Message(db.Model):
     message = db.Column(db.Text, nullable=False)  # <--- renamed from body
     
     status = db.Column(db.String(20), default="New")  # <--- added
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=utcnow)
 
     user = db.relationship('User', back_populates='messages')
 

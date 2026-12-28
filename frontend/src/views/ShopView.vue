@@ -233,7 +233,7 @@ export default {
     // --- 2. Fetch Categories ---
     async fetchCategories() {
       try {
-        const res = await api.get('/api/categories');
+        const res = await api.get('/categories');
         this.categories = res.data.data;
       } catch (err) {
         console.error("Categories Error:", err);

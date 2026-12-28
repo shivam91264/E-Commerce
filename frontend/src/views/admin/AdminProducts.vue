@@ -84,12 +84,12 @@
                   </td>
 
                   <td class="py-3">
-                    <span class="fw-medium small">${{ product.price }}</span>
+                    <span class="fw-medium small">₹{{ product.price }}</span>
                   </td>
 
                   <td class="py-3">
                     <span v-if="product.sale_price && product.sale_price > 0" class="fw-bold text-success small">
-                      ${{ product.sale_price }}
+                      ₹{{ product.sale_price }}
                     </span>
                     <span v-else class="text-muted extra-small ps-3">-</span>
                   </td>
@@ -182,11 +182,11 @@
               </div>
               
               <div class="col-md-4">
-                <label class="form-label extra-small text-uppercase tracking-wide fw-bold text-muted">Price ($)</label>
+                <label class="form-label extra-small text-uppercase tracking-wide fw-bold text-muted">Price (₹)</label>
                 <input type="number" step="0.01" class="form-control bg-light border-0" v-model="form.price" required>
               </div>
               <div class="col-md-4">
-                <label class="form-label extra-small text-uppercase tracking-wide fw-bold text-muted">Sale Price ($)</label>
+                <label class="form-label extra-small text-uppercase tracking-wide fw-bold text-muted">Sale Price (₹)</label>
                 <input type="number" step="0.01" class="form-control bg-light border-0" v-model="form.sale_price" placeholder="Optional">
               </div>
               <div class="col-md-4">

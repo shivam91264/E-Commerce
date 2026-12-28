@@ -1,38 +1,27 @@
-from werkzeug.security import generate_password_hash
-from app.models.models import User
-
-
+import click
 from flask import Flask
-from app.models.models import db 
-from app.config.config import Config
-# from app.extensions import db
-from app.extensions import cache
-
+from flask_migrate import Migrate
 from flask_cors import CORS
-
-
 from flask_jwt_extended import JWTManager
+from werkzeug.security import generate_password_hash
+
+from app.models.models import db, User
+from app.config.config import Config
+from app.extensions import cache
 
 app = Flask(__name__)
 app.config.from_object(Config)
 
-# JWT Secret Key (required)
-app.config["JWT_SECRET_KEY"] = "super_secret_key_123456789"  # change this in production
-
-
 db.init_app(app)
-cache.init_app(app) 
-
-
-CORS(app, resources={r"/api/*": {"origins": "*"}})
+cache.init_app(app)
+CORS(app, resources={r"/api/*": {"origins": app.config["CORS_ORIGINS"]}})
+Migrate(app, db, compare_type=True)
+JWTManager(app)
 
 
 @app.route('/')
 def home():
-    return {"msg":"hello-flask"}
-
-# Initialize JWT
-jwt = JWTManager(app)
+    return {"msg": "hello-flask"}
 
 # Register blueprints
 from app.resources.authentication.register import register_bp
@@ -44,31 +33,43 @@ app.register_blueprint(login_bp, url_prefix="/api")
 from app.resources.productlisting.admin_operations import admin_bp
 app.register_blueprint(admin_bp, url_prefix="/api")
 
-from app.resources.productlisting.user_operations import user_bp
+from app.resources.productlisting.user_operations import release_expired_orders, user_bp
 app.register_blueprint(user_bp, url_prefix="/api")
 
 
+@app.cli.command("create-admin")
+@click.option("--email", prompt=True)
+@click.option("--name", prompt="Administrator name")
+@click.option("--password", prompt=True, hide_input=True, confirmation_prompt=True)
+def create_admin(email, name, password):
+    """Create or promote an administrator from a trusted server shell."""
+    email = email.strip().lower()
+    name_parts = name.strip().split(maxsplit=1)
+    if "@" not in email or len(password) < 12:
+        raise click.ClickException("Enter a valid email and a password of at least 12 characters.")
 
-def create_default_admin():
-    admin_exists = User.query.filter_by(is_admin=True).first()
-
-    if not admin_exists:
-        admin = User(
-            email="admin@gmail.com",
-            password_hash=generate_password_hash("admin"),
-            first_name="Admin",
-            last_name="User",
+    user = User.query.filter_by(email=email).first()
+    if user is None:
+        user = User(
+            email=email,
+            first_name=name_parts[0],
+            last_name=name_parts[1] if len(name_parts) > 1 else "",
+            password_hash=generate_password_hash(password),
             is_admin=True,
-            is_active=True
+            is_active=True,
         )
-        db.session.add(admin)
-        db.session.commit()
-        print("✅ Default admin created")
+        db.session.add(user)
     else:
-        print("ℹ️ Admin already exists")
+        user.is_admin = True
+        user.is_active = True
+        user.password_hash = generate_password_hash(password)
+
+    db.session.commit()
+    click.echo("Administrator account created or updated.")
 
 
-
-with app.app_context():
-    db.create_all()
-    create_default_admin()
+@app.cli.command("release-expired-orders")
+def release_expired_orders_command():
+    """Release inventory held by expired, unpaid checkout orders."""
+    count = release_expired_orders()
+    click.echo(f"Released inventory for {count} expired order(s).")

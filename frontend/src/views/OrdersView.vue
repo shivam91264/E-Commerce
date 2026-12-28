@@ -20,6 +20,7 @@
               >
                 <option value="All">Show All Orders</option>
                 <option value="Pending">Pending</option>
+                <option value="Pending Payment">Pending Payment</option>
                 <option value="Processing">Processing</option>
                 <option value="Shipped">Shipped</option>
                 <option value="Delivered">Delivered</option>
@@ -64,7 +65,7 @@
                   </div>
                   <div class="col-6 col-md-2">
                     <span class="d-block text-muted extra-small text-uppercase tracking-wide fw-bold mb-1">Total</span>
-                    <span class="fw-bold text-dark small">Rs. {{ order.displayTotal }}</span>
+                    <span class="fw-bold text-dark small">₹{{ Number(order.displayTotal).toFixed(2) }}</span>
                   </div>
                   <div class="col-6 col-md-3">
                     <span class="d-block text-muted extra-small text-uppercase tracking-wide fw-bold mb-1">Order #</span>
@@ -110,8 +111,8 @@
                   </div>
 
                   <div class="col-md-4 d-flex flex-column justify-content-center align-items-md-end gap-2 border-start-md ps-md-4">
-                      <button @click="handleNavigation(order.order_number)" class="btn btn-dark w-100 rounded-pill py-2 fw-bold text-uppercase extra-small hover-lift">
-                        View Order
+                        <button @click="handleNavigation(order.id)" class="btn btn-dark w-100 rounded-pill py-2 fw-bold text-uppercase extra-small hover-lift">
+                          View Order
                       </button>
                       <button v-if="order.status === 'Delivered'" class="btn btn-outline-dark w-100 rounded-pill py-2 fw-bold text-uppercase extra-small hover-fill">
                         Buy Again
@@ -194,65 +195,63 @@ const fetchOrders = async () => {
 
 const downloadInvoice = (order) => {
   const invoiceWindow = window.open('', '_blank');
-  
-  const itemsHtml = order.items.map(item => `
-    <tr>
-      <td style="padding: 10px; border-bottom: 1px solid #ddd;">${item.mappedName}</td>
-      <td style="padding: 10px; border-bottom: 1px solid #ddd;">${item.mappedQty}</td>
-    </tr>
-  `).join('');
+  if (!invoiceWindow) {
+    window.alert('Allow pop-ups to print your invoice.');
+    return;
+  }
 
-  const htmlContent = `
-    <html>
-      <head>
-        <title>Invoice - ${order.order_number}</title>
-        <style>
-          body { font-family: 'Helvetica', sans-serif; padding: 40px; color: #333; }
-          .header { text-align: center; margin-bottom: 40px; border-bottom: 2px solid #000; padding-bottom: 20px; }
-          .meta { margin-bottom: 30px; }
-          table { width: 100%; border-collapse: collapse; margin-bottom: 30px; }
-          th { text-align: left; background: #f4f4f4; padding: 10px; }
-          .total { text-align: right; font-size: 1.5em; font-weight: bold; }
-          .footer { margin-top: 50px; text-align: center; font-size: 0.8em; color: #777; }
-        </style>
-      </head>
-      <body>
-        <div class="header">
-          <h1>INVOICE</h1>
-          <p>Order #${order.order_number}</p>
-        </div>
-        
-        <div class="meta">
-          <p><strong>Date:</strong> ${order.formattedDate}</p>
-          <p><strong>Status:</strong> ${order.status}</p>
-        </div>
+  const doc = invoiceWindow.document;
+  doc.open();
+  doc.write('<!doctype html><html><head></head><body></body></html>');
+  doc.close();
+  doc.title = `Invoice - ${order.order_number}`;
 
-        <table>
-          <thead>
-            <tr>
-              <th>Item Name</th>
-              <th>Quantity</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${itemsHtml}
-          </tbody>
-        </table>
+  const style = doc.createElement('style');
+  style.textContent = 'body{font-family:Arial,sans-serif;padding:40px;color:#333}.header{text-align:center;margin-bottom:32px;border-bottom:2px solid #000;padding-bottom:20px}table{width:100%;border-collapse:collapse;margin:24px 0}th,td{text-align:left;padding:10px;border-bottom:1px solid #ddd}.total{text-align:right;font-size:1.3em;font-weight:bold}';
+  doc.head.appendChild(style);
 
-        <div class="total">
-          TOTAL PAID: $${order.displayTotal}
-        </div>
+  const header = doc.createElement('header');
+  header.className = 'header';
+  const heading = doc.createElement('h1');
+  heading.textContent = 'INVOICE';
+  const orderNumber = doc.createElement('p');
+  orderNumber.textContent = `Order ${order.order_number}`;
+  header.append(heading, orderNumber);
+  doc.body.appendChild(header);
 
-        <div class="footer">
-          <p>Thank you for shopping with MarketHub!</p>
-        </div>
-      </body>
-    </html>
-  `;
+  const meta = doc.createElement('p');
+  meta.textContent = `Date: ${order.formattedDate} · Status: ${order.status}`;
+  doc.body.appendChild(meta);
 
-  invoiceWindow.document.write(htmlContent);
-  invoiceWindow.document.close();
-  
+  const table = doc.createElement('table');
+  const head = doc.createElement('thead');
+  const headerRow = doc.createElement('tr');
+  ['Item', 'Quantity', 'Unit price'].forEach((label) => {
+    const cell = doc.createElement('th');
+    cell.textContent = label;
+    headerRow.appendChild(cell);
+  });
+  head.appendChild(headerRow);
+  table.appendChild(head);
+
+  const body = doc.createElement('tbody');
+  order.items.forEach((item) => {
+    const row = doc.createElement('tr');
+    [item.mappedName, String(item.mappedQty), `₹${Number(item.price || 0).toFixed(2)}`].forEach((value) => {
+      const cell = doc.createElement('td');
+      cell.textContent = value;
+      row.appendChild(cell);
+    });
+    body.appendChild(row);
+  });
+  table.appendChild(body);
+  doc.body.appendChild(table);
+
+  const total = doc.createElement('p');
+  total.className = 'total';
+  total.textContent = `Order total: ₹${Number(order.displayTotal).toFixed(2)}`;
+  doc.body.appendChild(total);
+
   setTimeout(() => {
     invoiceWindow.focus();
     invoiceWindow.print();
@@ -260,7 +259,7 @@ const downloadInvoice = (order) => {
 };
 
 const handleNavigation = (orderNumber) => {
-  router.push(`/order/${orderNumber}`);
+  router.push({ name: 'ordersuccess', query: { orderId: orderNumber } });
 };
 
 const getStatusColor = (status) => {

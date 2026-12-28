@@ -181,7 +181,7 @@ const fetchDashboardData = async () => {
     // Mapping Stats from your response
     const s = statsRes.data.data;
     stats.value = [
-      { label: "Total Revenue", value: `$${s.total_revenue}`, trend: "12%", trendUp: true, icon: "bi bi-currency-dollar" },
+      { label: "Total Revenue", value: `₹${s.total_revenue}`, trend: "12%", trendUp: true, icon: "bi bi-currency-rupee" },
       { label: "Total Orders", value: s.total_orders.toString(), trend: "8%", trendUp: true, icon: "bi bi-bag-check" },
       { label: "Active Products", value: s.active_products.toString(), trend: "Stable", trendUp: true, icon: "bi bi-tag" },
       { label: "Registered Users", value: s.registered_users.toString(), trend: "2%", trendUp: false, icon: "bi bi-people" }

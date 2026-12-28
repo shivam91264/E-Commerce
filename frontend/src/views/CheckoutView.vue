@@ -51,24 +51,14 @@
                 </h5>
               </div>
               <div class="card-body p-4">
-                <div class="form-check p-3 border rounded-2 mb-2 bg-light-hover cursor-pointer" :class="{ 'selected-radio': deliveryMethod === 'standard' }">
+                <div class="form-check p-3 border rounded-2 mb-2 bg-light-hover cursor-pointer selected-radio">
                   <input class="form-check-input" type="radio" name="delivery" id="std" value="standard" v-model="deliveryMethod">
                   <label class="form-check-label d-flex justify-content-between w-100 cursor-pointer" for="std">
                     <span>
                       <span class="d-block fw-bold text-dark">Standard Delivery</span>
-                      <span class="d-block extra-small text-muted">Estimated: 5-7 Business Days</span>
+                      <span class="d-block extra-small text-muted">India only · estimated 5-7 business days</span>
                     </span>
                     <span class="fw-bold">Free</span>
-                  </label>
-                </div>
-                <div class="form-check p-3 border rounded-2 bg-light-hover cursor-pointer" :class="{ 'selected-radio': deliveryMethod === 'express' }">
-                  <input class="form-check-input" type="radio" name="delivery" id="exp" value="express" v-model="deliveryMethod">
-                  <label class="form-check-label d-flex justify-content-between w-100 cursor-pointer" for="exp">
-                    <span>
-                      <span class="d-block fw-bold text-dark">Express Shipping</span>
-                      <span class="d-block extra-small text-muted">Estimated: 2-3 Business Days</span>
-                    </span>
-                    <span class="fw-bold">Rs. 499</span>
                   </label>
                 </div>
               </div>
@@ -81,7 +71,7 @@
                 </h5>
               </div>
               <div class="card-body p-4">
-                <PaymentOptions v-model="paymentMethod" />
+                <PaymentOptions />
               </div>
             </div>
 
@@ -96,6 +86,9 @@
               :loading="loading"
               @place-order="placeOrder" 
             />
+            <div v-if="checkoutError" class="alert alert-danger mt-3" role="alert">
+              {{ checkoutError }}
+            </div>
             
             <div class="mt-4 text-center text-muted">
               <div class="d-flex justify-content-center gap-4 mb-3 opacity-50">
@@ -116,12 +109,12 @@
     <div class="d-lg-none fixed-bottom bg-white border-top shadow-lg p-3 animate-slide-up z-3">
       <div class="d-flex justify-content-between align-items-center mb-2">
         <span class="text-muted small">Total to pay</span>
-        <span class="fw-bold fs-5">Rs. {{ grandTotal.toFixed(2) }}</span>
+        <span class="fw-bold fs-5">₹{{ grandTotal.toFixed(2) }}</span>
       </div>
       <button 
         class="btn btn-dark w-100 py-3 rounded-pill text-uppercase fw-bold tracking-wide" 
         @click="placeOrder"
-        :disabled="placingOrder"
+        :disabled="placingOrder || loading || summary.items.length === 0"
       >
         <span v-if="placingOrder" class="spinner-border spinner-border-sm me-2"></span>
         {{ placingOrder ? 'Processing...' : 'Place Order' }}
@@ -148,10 +141,10 @@ export default {
     return {
       loading: true,
       placingOrder: false,
+      checkoutError: '',
       
       // Form Inputs
       deliveryMethod: 'standard',
-      paymentMethod: 'COD',
       shippingData: {
         full_name: '',
         phone: '',
@@ -160,7 +153,7 @@ export default {
         city: '',
         state: '',
         zip_code: '',
-        country: 'United States'
+        country: 'India'
       },
       
       // Data from API
@@ -173,7 +166,7 @@ export default {
   },
   computed: {
     shippingCost() {
-      return this.deliveryMethod === 'express' ? 15.00 : 0;
+      return 0;
     },
     grandTotal() {
       // Ensure values are safe to add
@@ -238,47 +231,85 @@ export default {
 
     // 4. Place Order (Robust Error Handling)
     async placeOrder() {
-      if (!this.shippingData.full_name || !this.shippingData.address_line1 || !this.shippingData.city) {
-        alert("Please complete the shipping address form.");
+      const requiredFields = [
+        'full_name', 'phone', 'address_line1', 'city', 'state', 'zip_code', 'country'
+      ];
+      if (requiredFields.some((field) => !String(this.shippingData[field] || '').trim())) {
+        this.checkoutError = "Please complete all required shipping address fields.";
         return;
       }
 
       this.placingOrder = true;
+      this.checkoutError = '';
 
       try {
         const payload = {
-          delivery_method: this.deliveryMethod,
-          payment_method: this.paymentMethod,
-          
+          delivery_method: 'standard',
           shipping_full_name: this.shippingData.full_name,
+          shipping_phone: this.shippingData.phone,
           shipping_address: `${this.shippingData.address_line1} ${this.shippingData.address_line2 || ''}`,
           shipping_city: this.shippingData.city,
+          shipping_state: this.shippingData.state,
           shipping_zip: this.shippingData.zip_code,
           shipping_country: this.shippingData.country
         };
 
         const res = await api.post('/user/orders', payload);
-        
-        // Ensure we have a valid Order ID before redirecting
-        if (res.data && res.data.order_id) {
-          this.$router.push({ 
-            name: 'ordersuccess', 
-            query: { orderId: res.data.order_id } 
-          });
-        } else {
-          console.error("Order ID missing in response", res.data);
-          alert("Order Placed, but redirect failed. Check your Orders page.");
-          this.$router.push('/order'); // Fallback redirect
-        }
+        await this.loadRazorpayCheckout();
+        const order = res.data;
+        const checkout = new window.Razorpay({
+          key: order.key_id,
+          amount: order.amount,
+          currency: order.currency,
+          name: 'MarketHub',
+          description: `Order ${order.order_number}`,
+          order_id: order.razorpay_order_id,
+          prefill: {
+            name: this.shippingData.full_name,
+            contact: this.shippingData.phone
+          },
+          handler: async (paymentResponse) => {
+            try {
+              await api.post(`/user/orders/${order.order_id}/payment/verify`, paymentResponse);
+              this.$router.push({
+                name: 'ordersuccess',
+                query: { orderId: order.order_id }
+              });
+            } catch (error) {
+              this.checkoutError = error.response?.data?.msg || 'Payment verification is pending. Check your order history before retrying.';
+            } finally {
+              this.placingOrder = false;
+            }
+          },
+          modal: {
+            ondismiss: () => {
+              this.placingOrder = false;
+            }
+          },
+          theme: { color: '#212529' }
+        });
+        checkout.on('payment.failed', () => {
+          this.checkoutError = 'Payment was not completed. You can try again while this order is held.';
+          this.placingOrder = false;
+        });
+        checkout.open();
 
       } catch (err) {
-        console.error("Order failed:", err);
-        // Display specific API error message if available
-        const msg = err.response?.data?.msg || err.message || "Failed to place order.";
-        alert(`Order Failed: ${msg}`);
-      } finally {
+        console.error("Checkout failed:", err);
+        this.checkoutError = err.response?.data?.msg || err.message || "Could not start checkout.";
         this.placingOrder = false;
       }
+    },
+
+    async loadRazorpayCheckout() {
+      if (window.Razorpay) return;
+      await new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+        script.onload = resolve;
+        script.onerror = () => reject(new Error('Could not load Razorpay checkout.'));
+        document.head.appendChild(script);
+      });
     }
   }
 };

@@ -3,6 +3,7 @@
     <UserNavbar 
       v-if="showUserNavbar"
       :is-authenticated="isAuthenticated" 
+      :user-role="userRole"
       :cart-item-count="cartCount" 
       @logout="handleLogout"
       @search="handleSearch"
@@ -51,6 +52,12 @@ export default {
       cartCount: 0
     };
   },
+  mounted() {
+    window.addEventListener('auth-changed', this.syncAuth);
+  },
+  beforeUnmount() {
+    window.removeEventListener('auth-changed', this.syncAuth);
+  },
   computed: {
     // Checks if the current URL path starts with /admin
     isAdminRoute() {
@@ -66,17 +73,21 @@ export default {
     },
     // Logic for Admin Layout
     showAdminNavbar() {
-      // In a real app, also verify if userRole === 'admin'
-      return this.isAdminRoute && !this.isAuthPage;
+      return this.isAdminRoute && this.userRole === 'admin';
     }
   },
   methods: {
+    syncAuth() {
+      this.isAuthenticated = !!localStorage.getItem('access_token');
+      this.userRole = localStorage.getItem('is_admin') === 'true' ? 'admin' : 'customer';
+    },
     handleLogout() {
-      console.log("User logged out");
       this.isAuthenticated = false;
       this.userRole = 'guest';
       this.cartCount = 0;
-      localStorage.removeItem('token'); // Clear your session
+      localStorage.removeItem('access_token');
+      localStorage.removeItem('is_admin');
+      localStorage.removeItem('user');
       this.$router.push('/login');
     },
     handleSearch(query) {

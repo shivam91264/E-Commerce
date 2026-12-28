@@ -1,8 +1,14 @@
-from flask import Blueprint, request, jsonify
-from flask_jwt_extended import jwt_required, get_jwt_identity
-from sqlalchemy import or_
-from datetime import datetime
+import hashlib
+import hmac
+import json
 import uuid
+from datetime import datetime, timedelta
+from decimal import Decimal
+
+from flask import Blueprint, current_app, jsonify, request
+from flask_jwt_extended import get_jwt_identity, jwt_required, verify_jwt_in_request
+from sqlalchemy import or_
+from razorpay.errors import SignatureVerificationError
 
 from app.extensions import cache
 
@@ -20,9 +26,21 @@ from app.utils.serializers import shop_product_card_dto
 
 # Import extensions and models (Assuming app structure)
 # Update 'app' import if you define cache elsewhere
-from app.models.models import db, User, Product, Category, CartItem, Review , Order, OrderItem, Message, ProductImage, ProductAttribute,Wishlist, Address
+from app.models.models import db, User, Product, Category, CartItem, Review , Order, OrderItem, Message, ProductImage, ProductAttribute,Wishlist, Address, utcnow
 
 user_bp = Blueprint('user', __name__)
+
+
+@user_bp.before_request
+def require_active_user_for_private_routes():
+    if not request.path.startswith("/api/user/") or request.method == "OPTIONS":
+        return None
+
+    verify_jwt_in_request()
+    user = User.query.filter_by(email=get_jwt_identity()).first()
+    if not user or not user.is_active:
+        return jsonify({"msg": "Account is unavailable"}), 403
+
 
 # ----------------------------------------------------------------------
 # HELPER: Get Current User
@@ -30,8 +48,41 @@ user_bp = Blueprint('user', __name__)
 def get_current_user():
     """Helper to fetch user based on JWT identity (email)."""
     current_user_email = get_jwt_identity()
-    user = User.query.filter_by(email=current_user_email).first()
-    return user
+    return User.query.filter_by(email=current_user_email, is_active=True).first()
+
+
+def _razorpay_client():
+    key_id = current_app.config.get("RAZORPAY_KEY_ID")
+    key_secret = current_app.config.get("RAZORPAY_KEY_SECRET")
+    if not key_id or not key_secret:
+        return None
+
+    import razorpay
+
+    return razorpay.Client(auth=(key_id, key_secret))
+
+
+def _payment_order_response(order):
+    return {
+        "msg": "Payment order created",
+        "order_id": order.id,
+        "order_number": order.order_number,
+        "razorpay_order_id": order.razorpay_order_id,
+        "amount": int(Decimal(str(order.total_amount)) * 100),
+        "currency": order.currency,
+        "key_id": current_app.config["RAZORPAY_KEY_ID"],
+    }
+
+
+def _clear_order_cart(order):
+    if order.user_id is None:
+        return
+    for item in order.items:
+        CartItem.query.filter_by(
+            user_id=order.user_id,
+            product_id=item.product_id,
+            quantity=item.quantity,
+        ).delete(synchronize_session=False)
 
 # ----------------------------------------------------------------------
 # 👤 USER PROFILE  |  ProfileView.vue page api changed   | API TESTING DONE
@@ -283,7 +334,7 @@ def product_to_details_view(product):
         "tagline": product.description[:50] + "..." if product.description else "Premium Quality",
         "sku": product.sku,
         "price": product.price,
-        "originalPrice": product.sale_price if product.sale_price else None,
+        "originalPrice": product.sale_price if product.sale_price is not None else None,
         "inStock": product.stock_quantity > 0,
         "description": product.description,
         "badge": "Best Seller" if product.is_featured else None,
@@ -337,22 +388,6 @@ def related_products(id):
             } for p in related
         ]
     }), 200
-
-
-
-## TESTING DONE :--
-@user_bp.route('/products', methods=['GET'])
-@cache.cached(timeout=60, query_string=True)
-def list_products():
-    products = Product.query.filter(
-        Product.is_active == True
-    ).all()
-
-    return jsonify({
-        "data": [product_to_details_view(p) for p in products],
-        "msg": "Products fetched"
-    })
-
 
 
 
@@ -469,7 +504,7 @@ def clear_from_wishlist():
 @jwt_required()
 def move_wishlist_to_cart():
     user = get_current_user()
-    data = request.get_json()
+    data = request.get_json(silent=True) or {}
 
     product_id = data.get("product_id")
     quantity = data.get("quantity", 1)
@@ -485,6 +520,12 @@ def move_wishlist_to_cart():
     if not wishlist_item:
         return jsonify({"msg": "Item not found in wishlist"}), 404
 
+    product = Product.query.filter_by(id=product_id, is_active=True).first()
+    if not product or product.stock_quantity < 1:
+        return jsonify({"msg": "Product is out of stock"}), 409
+    if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity < 1 or quantity > product.stock_quantity:
+        return jsonify({"msg": "Requested quantity is unavailable"}), 400
+
     # Add / merge cart item
     cart_item = CartItem.query.filter_by(
         user_id=user.id,
@@ -492,6 +533,8 @@ def move_wishlist_to_cart():
     ).first()
 
     if cart_item:
+        if cart_item.quantity + quantity > product.stock_quantity:
+            return jsonify({"msg": "Requested quantity exceeds available stock"}), 409
         cart_item.quantity += quantity
     else:
         cart_item = CartItem(
@@ -552,12 +595,16 @@ def add_to_cart(product_id):
 
     product = Product.query.get(product_id)
     if not product or not product.is_active:
-        return jsonify({"msg": "Product unavailable"}), 400
+        return jsonify({"msg": "Product unavailable"}), 404
 
     cart_item = CartItem.query.filter_by(
         user_id=user.id,
         product_id=product_id
     ).first()
+
+    requested_quantity = (cart_item.quantity if cart_item else 0) + 1
+    if product.stock_quantity < requested_quantity:
+        return jsonify({"msg": "Requested quantity exceeds available stock"}), 409
 
     if cart_item:
         cart_item.quantity += 1
@@ -582,10 +629,10 @@ def add_to_cart(product_id):
 @jwt_required()
 def update_cart_quantity(product_id):
     user = get_current_user()
-    data = request.get_json()
-    qty = int(data.get("quantity", 0))
+    data = request.get_json(silent=True) or {}
+    qty = data.get("quantity")
 
-    if qty < 1:
+    if isinstance(qty, bool) or not isinstance(qty, int) or qty < 1:
         return jsonify({"msg": "Invalid quantity"}), 400
 
     cart_item = CartItem.query.filter_by(
@@ -595,6 +642,9 @@ def update_cart_quantity(product_id):
 
     if not cart_item:
         return jsonify({"msg": "Item not in cart"}), 404
+
+    if not cart_item.product.is_active or qty > cart_item.product.stock_quantity:
+        return jsonify({"msg": "Requested quantity exceeds available stock"}), 409
 
     cart_item.quantity = qty
     db.session.commit()
@@ -637,28 +687,35 @@ def checkout_summary():
         return jsonify({"msg": "User not found"}), 404
 
     items = []
-    subtotal = 0
+    subtotal = Decimal("0.00")
 
     for item in user.cart_items:
-        price = item.product.sale_price or item.product.price
-        line_total = price * item.quantity
+        if not item.product or not item.product.is_active:
+            return jsonify({"msg": "A cart product is no longer available"}), 409
+        price = Decimal(str(
+            item.product.sale_price
+            if item.product.sale_price is not None
+            else item.product.price
+        ))
+        line_total = (price * item.quantity).quantize(Decimal("0.01"))
         subtotal += line_total
 
         items.append({
             "product_id": item.product_id,
             "name": item.product.name,
             "quantity": item.quantity,
-            "price": price,
-            "line_total": line_total,
+            "price": float(price),
+            "line_total": float(line_total),
             "image": item.product.images[0].image_url if item.product.images else None
         })
 
+    subtotal = subtotal.quantize(Decimal("0.01"))
     return jsonify({
         "items": items,
-        "subtotal": round(subtotal, 2),
+        "subtotal": float(subtotal),
         "shipping": 0,           # standard delivery default
         "tax": 0,
-        "total": round(subtotal, 2),
+        "total": float(subtotal),
         "msg": "Checkout summary loaded"
     }), 200
 
@@ -672,80 +729,282 @@ def place_order():
     if not user:
         return jsonify({"msg": "User not found"}), 404
 
-    cart_items = user.cart_items
+    release_expired_orders()
+    cart_items = CartItem.query.filter_by(user_id=user.id).order_by(CartItem.product_id).all()
     if not cart_items:
         return jsonify({"msg": "Cart is empty"}), 400
 
-    data = request.get_json()
+    pending_order = Order.query.filter(
+        Order.user_id == user.id,
+        Order.status == "Pending Payment",
+        Order.expires_at > utcnow(),
+    ).order_by(Order.created_at.desc()).first()
+    if pending_order:
+        expected_cart = sorted(
+            (item.product_id, item.quantity) for item in pending_order.items
+        )
+        current_cart = sorted(
+            (item.product_id, item.quantity) for item in cart_items
+        )
+        if expected_cart != current_cart:
+            return jsonify({"msg": "A payment for a different cart is still active. Wait for it to expire before changing checkout."}), 409
+        return jsonify(_payment_order_response(pending_order)), 200
 
-    # Delivery fee
-    delivery_method = data.get("delivery_method", "standard")
-    shipping_fee = 15 if delivery_method == "express" else 0
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"msg": "A JSON request body is required"}), 400
+    if data.get("delivery_method", "standard") != "standard":
+        return jsonify({"msg": "Only standard delivery is currently available"}), 400
 
-    total = 0
-    order_items = []
-
-    for item in cart_items:
-        price = item.product.sale_price or item.product.price
-        total += price * item.quantity
-
-        order_items.append(OrderItem(
-            product_id=item.product_id,
-            product_name=item.product.name,
-            quantity=item.quantity,
-            price_at_purchase=price
-        ))
-
-    total += shipping_fee
-
-    order = Order(
-        user_id=user.id,
-        order_number=f"ORD-{uuid.uuid4().hex[:10].upper()}",
-        total_amount=total,
-        status="Pending",
-        payment_status="Unpaid",
-        payment_method=data.get("payment_method", "COD"),
-
-        shipping_full_name=data.get("shipping_full_name"),
-        shipping_address=data.get("shipping_address"),
-        shipping_city=data.get("shipping_city"),
-        shipping_zip=data.get("shipping_zip"),
-        shipping_country=data.get("shipping_country"),
+    required = (
+        "shipping_full_name",
+        "shipping_phone",
+        "shipping_address",
+        "shipping_city",
+        "shipping_state",
+        "shipping_zip",
+        "shipping_country",
     )
+    if any(not isinstance(data.get(field), str) or not data[field].strip() for field in required):
+        return jsonify({"msg": "Complete all required shipping address fields"}), 400
+    if data["shipping_country"].strip().lower() not in ("india", "in"):
+        return jsonify({"msg": "We currently ship to India only"}), 400
+    if len(data["shipping_full_name"]) > 100 or len(data["shipping_phone"]) > 20:
+        return jsonify({"msg": "Shipping name or phone number is too long"}), 400
+    if any(len(data[field]) > limit for field, limit in (
+        ("shipping_address", 500),
+        ("shipping_city", 100),
+        ("shipping_state", 100),
+        ("shipping_zip", 20),
+    )):
+        return jsonify({"msg": "A shipping address field is too long"}), 400
 
-    db.session.add(order)
-    db.session.flush()
+    client = _razorpay_client()
+    if client is None:
+        return jsonify({"msg": "Online payment is not configured"}), 503
 
-    for oi in order_items:
-        oi.order_id = order.id
-        db.session.add(oi)
+    product_ids = [item.product_id for item in cart_items]
+    products = Product.query.filter(
+        Product.id.in_(product_ids)
+    ).order_by(Product.id).with_for_update().all()
+    products_by_id = {product.id: product for product in products}
 
-    # Clear cart
+    subtotal = Decimal("0.00")
+    order_items = []
     for item in cart_items:
-        db.session.delete(item)
+        product = products_by_id.get(item.product_id)
+        if not product or not product.is_active:
+            return jsonify({"msg": "A cart product is no longer available"}), 409
+        if isinstance(item.quantity, bool) or not isinstance(item.quantity, int) or item.quantity < 1 or item.quantity > product.stock_quantity:
+            return jsonify({"msg": f"Insufficient stock for {product.name}"}), 409
 
+        unit_price = Decimal(str(
+            product.sale_price
+            if product.sale_price is not None
+            else product.price
+        )).quantize(Decimal("0.01"))
+        subtotal += unit_price * item.quantity
+        primary_image = next(
+            (image.image_url for image in product.images if image.is_primary),
+            product.images[0].image_url if product.images else None,
+        )
+        order_items.append((item, product, unit_price, primary_image))
+
+    total = subtotal.quantize(Decimal("0.01"))
+    amount_paise = int(total * 100)
+    if amount_paise < 100:
+        return jsonify({"msg": "The order total must be at least ₹1"}), 400
+
+    order_number = f"ORD-{uuid.uuid4().hex[:12].upper()}"
+    try:
+        gateway_order = client.order.create(data={
+            "amount": amount_paise,
+            "currency": "INR",
+            "receipt": order_number,
+            "notes": {"customer_id": str(user.id)},
+        })
+
+        order = Order(
+            user_id=user.id,
+            order_number=order_number,
+            total_amount=float(total),
+            tax_amount=0,
+            shipping_cost=0,
+            status="Pending Payment",
+            payment_status="Pending",
+            payment_method="Razorpay",
+            currency="INR",
+            razorpay_order_id=gateway_order["id"],
+            expires_at=utcnow() + timedelta(minutes=30),
+            shipping_full_name=data["shipping_full_name"].strip(),
+            shipping_address=data["shipping_address"].strip(),
+            shipping_city=data["shipping_city"].strip(),
+            shipping_state=data["shipping_state"].strip(),
+            shipping_zip=data["shipping_zip"].strip(),
+            shipping_country="India",
+            shipping_phone=data["shipping_phone"].strip(),
+        )
+        db.session.add(order)
+        db.session.flush()
+
+        for item, product, unit_price, image_url in order_items:
+            product.stock_quantity -= item.quantity
+            db.session.add(OrderItem(
+                order_id=order.id,
+                product_id=product.id,
+                product_name=product.name,
+                quantity=item.quantity,
+                price_at_purchase=float(unit_price),
+                image_url=image_url,
+            ))
+
+        db.session.commit()
+        return jsonify(_payment_order_response(order)), 201
+    except Exception:
+        db.session.rollback()
+        current_app.logger.exception("Could not create checkout order")
+        return jsonify({"msg": "Could not start checkout. Please try again."}), 502
+
+
+def release_expired_orders():
+    now = utcnow()
+    expired_orders = Order.query.filter(
+        Order.status == "Pending Payment",
+        Order.expires_at <= now,
+    ).with_for_update().all()
+    for order in expired_orders:
+        for item in order.items:
+            product = Product.query.filter_by(id=item.product_id).with_for_update().first()
+            if product:
+                product.stock_quantity += item.quantity
+        order.status = "Cancelled"
+        order.payment_status = "Expired"
     db.session.commit()
-
-    return jsonify({
-        "msg": "Order placed successfully",
-        "order_id": order.id,
-        "order_number": order.order_number,
-        "total_amount": total
-    }), 201
+    return len(expired_orders)
 
 
-
-##  TESTING DONE
-@user_bp.route('/user/orders', methods=['GET'])
+@user_bp.route('/user/orders/<int:order_id>/payment', methods=['GET'])
 @jwt_required()
-def list_user_orders():
+def get_order_payment(order_id):
     user = get_current_user()
     if not user:
-        return jsonify({"msg": "User not found"}), 404
-        
-    # Use relationship, desc sort usually handled in query or logic
-    orders = Order.query.filter_by(user_id=user.id).order_by(Order.created_at.desc()).all()
-    return jsonify({"data": [o.serialize() for o in orders], "msg": "Orders fetched"})
+        return jsonify({"msg": "Account is unavailable"}), 403
+
+    release_expired_orders()
+    order = Order.query.filter_by(id=order_id, user_id=user.id).first()
+    if not order:
+        return jsonify({"msg": "Order not found"}), 404
+    if order.status != "Pending Payment" or not order.razorpay_order_id:
+        return jsonify({"msg": "This order is not awaiting payment"}), 409
+    return jsonify(_payment_order_response(order)), 200
+
+
+@user_bp.route('/user/orders/<int:order_id>/payment/verify', methods=['POST'])
+@jwt_required()
+def verify_order_payment(order_id):
+    user = get_current_user()
+    if not user:
+        return jsonify({"msg": "Account is unavailable"}), 403
+
+    release_expired_orders()
+    order = Order.query.filter_by(id=order_id, user_id=user.id).with_for_update().first()
+    if not order:
+        return jsonify({"msg": "Order not found"}), 404
+    if order.payment_status == "Paid":
+        return jsonify({"msg": "Payment already confirmed", "order_id": order.id}), 200
+    if order.status != "Pending Payment" or not order.razorpay_order_id:
+        return jsonify({"msg": "This order is not awaiting payment"}), 409
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"msg": "Payment details are required"}), 400
+    payment_id = data.get("razorpay_payment_id")
+    signature = data.get("razorpay_signature")
+    if not isinstance(payment_id, str) or not isinstance(signature, str):
+        return jsonify({"msg": "Payment verification details are incomplete"}), 400
+
+    client = _razorpay_client()
+    if client is None:
+        return jsonify({"msg": "Online payment is not configured"}), 503
+    try:
+        client.utility.verify_payment_signature({
+            "razorpay_order_id": order.razorpay_order_id,
+            "razorpay_payment_id": payment_id,
+            "razorpay_signature": signature,
+        })
+        payment = client.payment.fetch(payment_id)
+    except SignatureVerificationError:
+        return jsonify({"msg": "Invalid payment signature"}), 400
+    except Exception:
+        current_app.logger.exception("Razorpay payment verification failed")
+        return jsonify({"msg": "Payment could not be verified"}), 502
+
+    if (
+        payment.get("order_id") != order.razorpay_order_id
+        or payment.get("amount") != int(Decimal(str(order.total_amount)) * 100)
+        or payment.get("currency") != "INR"
+        or payment.get("status") != "captured"
+    ):
+        return jsonify({"msg": "Payment is not captured for the expected amount"}), 409
+
+    order.razorpay_payment_id = payment_id
+    order.payment_status = "Paid"
+    order.status = "Processing"
+    _clear_order_cart(order)
+    db.session.commit()
+    return jsonify({"msg": "Payment verified", "order_id": order.id}), 200
+
+
+@user_bp.route('/payments/razorpay/webhook', methods=['POST'])
+def razorpay_webhook():
+    secret = current_app.config.get("RAZORPAY_WEBHOOK_SECRET")
+    signature = request.headers.get("X-Razorpay-Signature", "")
+    raw_body = request.get_data()
+    if not secret or not signature:
+        return jsonify({"msg": "Webhook is not configured"}), 503
+
+    expected_signature = hmac.new(
+        secret.encode("utf-8"), raw_body, hashlib.sha256
+    ).hexdigest()
+    if not hmac.compare_digest(expected_signature, signature):
+        return jsonify({"msg": "Invalid webhook signature"}), 400
+
+    try:
+        payload = json.loads(raw_body)
+        event = payload.get("event")
+        payment = payload["payload"]["payment"]["entity"]
+    except (ValueError, KeyError, TypeError):
+        return jsonify({"msg": "Invalid webhook payload"}), 400
+
+    if event != "payment.captured":
+        return jsonify({"msg": "Event ignored"}), 200
+
+    order = Order.query.filter_by(
+        razorpay_order_id=payment.get("order_id")
+    ).with_for_update().first()
+    if not order:
+        current_app.logger.error("Captured Razorpay payment has no matching local order")
+        return jsonify({"msg": "Order not found"}), 404
+
+    expected_amount = int(Decimal(str(order.total_amount)) * 100)
+    if payment.get("amount") != expected_amount or payment.get("currency") != order.currency:
+        current_app.logger.error("Captured Razorpay payment amount does not match local order %s", order.id)
+        return jsonify({"msg": "Payment amount mismatch"}), 400
+
+    if order.status == "Cancelled":
+        order.status = "Payment Review"
+        order.payment_status = "Refund Required"
+        order.razorpay_payment_id = payment.get("id")
+        current_app.logger.error("Payment captured after order expiry; refund review required for order %s", order.id)
+    elif order.payment_status != "Paid":
+        order.razorpay_payment_id = payment.get("id")
+        order.payment_status = "Paid"
+        order.status = "Processing"
+        _clear_order_cart(order)
+
+    db.session.commit()
+    return jsonify({"msg": "Webhook processed"}), 200
+
 
 
 ##  TESTING DONE
@@ -826,17 +1085,33 @@ def add_review(id):
     if not user:
         return jsonify({"msg": "User not found"}), 404
         
-    data = request.get_json()
-    if not data.get('rating'):
-        return jsonify({"msg": "Rating is required"}), 400
-        
-    # Optional: Check if user purchased product before reviewing (Business logic)
-    
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"msg": "A JSON request body is required"}), 400
+    rating = data.get("rating")
+    comment = data.get("comment", "")
+    if isinstance(rating, bool) or not isinstance(rating, int) or not 1 <= rating <= 5:
+        return jsonify({"msg": "Rating must be an integer from 1 to 5"}), 400
+    if not isinstance(comment, str) or len(comment) > 2000:
+        return jsonify({"msg": "Review comment must be 2000 characters or fewer"}), 400
+    if not Product.query.filter_by(id=id, is_active=True).first():
+        return jsonify({"msg": "Product not found"}), 404
+    purchased = db.session.query(OrderItem.id).join(Order).filter(
+        Order.user_id == user.id,
+        OrderItem.product_id == id,
+        Order.payment_status == "Paid",
+        Order.status == "Delivered",
+    ).first()
+    if not purchased:
+        return jsonify({"msg": "Only customers with a delivered order can review this product"}), 403
+    if Review.query.filter_by(user_id=user.id, product_id=id).first():
+        return jsonify({"msg": "You have already reviewed this product"}), 409
+
     review = Review(
         product_id=id,
         user_id=user.id,
-        rating=int(data['rating']),
-        comment=data.get('comment', '')
+        rating=rating,
+        comment=comment.strip()
     )
     
     db.session.add(review)
@@ -949,32 +1224,34 @@ def list_navbar_categories():
 
 @user_bp.route('/contact', methods=['POST'])
 def submit_contact_message():
-    data = request.get_json()
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"msg": "A JSON request body is required"}), 400
 
     name = data.get("name")
     email = data.get("email")
     subject = data.get("subject")
     message = data.get("message")
 
-    # Validation
-    if not name or not email or not message:
+    if (
+        not isinstance(name, str)
+        or not name.strip()
+        or not isinstance(email, str)
+        or not email.strip()
+        or not isinstance(message, str)
+        or not message.strip()
+        or len(name) > 100
+        or len(email) > 120
+        or len(message) > 5000
+        or (subject is not None and (not isinstance(subject, str) or len(subject) > 200))
+    ):
         return jsonify({"msg": "Name, email and message are required"}), 400
 
-    # Optional user (if logged in)
-    user_id = None
-    try:
-        user = get_current_user()
-        if user:
-            user_id = user.id
-    except:
-        pass  # guest user
-
     new_msg = Message(
-        user_id=user_id,
-        name=name,
-        email=email,
-        subject=subject,
-        message=message
+        name=name.strip(),
+        email=email.strip().lower(),
+        subject=subject.strip() if subject else None,
+        message=message.strip()
     )
 
     db.session.add(new_msg)
@@ -1015,7 +1292,7 @@ def new_arrivals():
         "total": pagination.total,
         "page": page,
         "pages": pagination.pages,
-        "data": [product_card_to_vue(p) for p in pagination.items]
+        "data": [product_card_dto(p) for p in pagination.items]
     }), 200
 
 
@@ -1039,13 +1316,12 @@ def get_order_success(order_id):
     items = []
 
     for item in order.items:
-        product = Product.query.get(item.product_id)
-
-        image = None
+        image = item.image_url
+        product = Product.query.get(item.product_id) if not image else None
         if product:
             image = next(
                 (img.image_url for img in product.images if img.is_primary),
-                None
+                product.images[0].image_url if product.images else None,
             )
 
         items.append({
@@ -1060,14 +1336,19 @@ def get_order_success(order_id):
     return jsonify({
         "msg": "Order success details loaded",
         "data": {
+            "id": order.id,
             "orderNumber": order.order_number,
             "orderDate": order.created_at.strftime("%b %d, %Y"),
             "customerName": order.shipping_full_name,
             "estimatedDelivery": "5–7 Business Days",  # computed, not DB
             "total": float(order.total_amount),
+            "paymentMethod": order.payment_method,
+            "paymentStatus": order.payment_status,
+            "status": order.status,
             "shippingAddress": {
                 "street": order.shipping_address,
                 "city": order.shipping_city,
+                "state": order.shipping_state,
                 "zip": order.shipping_zip,
                 "country": order.shipping_country
             },
@@ -1114,11 +1395,14 @@ def get_user_orders():
                     image_url = primary.image_url
                 elif len(item.product.images) > 0:
                     image_url = item.product.images[0].image_url
+            elif item.image_url:
+                image_url = item.image_url
 
             items_preview.append({
                 # Fallback to "Unknown Product" if name is missing in DB
                 "name": item.product_name or "Unknown Product", 
                 "qty": item.quantity,
+                "price": item.price_at_purchase,
                 "image": image_url
             })
 
@@ -1128,6 +1412,7 @@ def get_user_orders():
             "date": order.created_at.strftime("%b %d, %Y"),
             "total": float(order.total_amount),
             "status": order.status,
+            "payment_status": order.payment_status,
             # Handle missing delivery message gracefully
             "deliveryMsg": f"Status: {order.status}", 
             "items": items_preview
@@ -1267,19 +1552,6 @@ def list_shop_products():
         "pages": pagination.pages,
         "data": [shop_product_card_dto(p) for p in pagination.items]
     }), 200
-
-
-
-
-##  TESTING DONE
-
-@user_bp.route('/categories', methods=['GET'])
-def list_categories():
-    categories = Category.query.order_by(Category.name.asc()).all()
-    return jsonify({
-        "data": [{"id": c.id, "name": c.name} for c in categories]
-    }), 200
-
 
 
 

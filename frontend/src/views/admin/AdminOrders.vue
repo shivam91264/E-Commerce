@@ -44,6 +44,7 @@
               >
                 <option value="All">All Statuses</option>
                 <option>Pending</option>
+                <option>Pending Payment</option>
                 <option>Processing</option>
                 <option>Shipped</option>
                 <option>Delivered</option>
@@ -265,12 +266,17 @@
                   class="form-select bg-light border-0"
                   v-model="newStatus"
                 >
-                  <option>Pending</option>
+                  <option>Pending Payment</option>
                   <option>Processing</option>
                   <option>Shipped</option>
                   <option>Delivered</option>
                   <option>Cancelled</option>
                 </select>
+              </div>
+
+              <div class="mb-3">
+                <span class="text-muted extra-small text-uppercase fw-bold">Payment</span>
+                <p class="fw-bold mb-0">{{ selectedOrder.payment_method }} · {{ selectedOrder.payment_status }}</p>
               </div>
 
               <div class="mb-4">
@@ -413,7 +419,7 @@
                   >Qty: {{ item.quantity }}</span
                 >
               </div>
-              <span class="fw-bold small">${{ item.price }}</span>
+              <span class="fw-bold small">₹{{ item.price }}</span>
             </div>
           </div>
         </div>
